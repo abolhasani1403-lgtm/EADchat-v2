@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>پنل سازنده EADchat | ساخت کد اشتراک و رمزنگاری کلید</title>
+  <title>پنل سازنده EADchat</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
@@ -16,167 +16,98 @@
     <div class="flex items-center gap-3">
       <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center font-bold text-lg">E</div>
       <div>
-        <h1 class="font-bold text-lg">پنل سازنده EADchat (بدون نیاز به سرور)</h1>
-        <p class="text-xs text-slate-400">رمزنگاری کلید GapGPT + ساخت کد فعال‌سازی متصل به شناسه گوشی مشتری</p>
+        <h1 class="font-bold text-lg">پنل سازنده EADchat</h1>
+        <p class="text-xs text-slate-400">ساخت کد اشتراک هفتگی/ماهانه مبتنی بر اعتبار دلاری + رمزنگاری کلید</p>
       </div>
     </div>
 
-    <!-- Section 1: Admin Secret -->
     <div class="rounded-2xl bg-[#111827] border border-slate-800 p-4 space-y-3">
-      <h2 class="text-sm font-bold text-indigo-400">۱. رمز اصلی سازنده (ADMIN_SECRET)</h2>
-      <p class="text-xs text-slate-400">این رمز باید دقیقاً با مقدار <code class="text-amber-400 ltr">ADMIN_SECRET</code> در فایل <code class="text-amber-400 ltr">src/config/plans.js</code> یکی باشد (پیش‌فرض: <code class="ltr text-slate-300">EAD-2026-SECRET</code>):</p>
+      <h2 class="text-sm font-bold text-indigo-400">۱. رمز مشترک سازنده (ADMIN_SECRET)</h2>
       <input id="adminSecret" type="text" value="EAD-2026-SECRET" class="w-full ltr bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono" />
     </div>
 
-    <!-- Section 2: Key Obfuscator -->
     <div class="rounded-2xl bg-[#111827] border border-slate-800 p-4 space-y-3">
-      <h2 class="text-sm font-bold text-emerald-400">۲. مخفی‌سازی کلید GapGPT برای قرار دادن در plans.js</h2>
-      <p class="text-xs text-slate-400">کلید واقعی GapGPT را اینجا وارد کنید تا به کد مبهم‌شده تبدیل شود و در گیت‌هاب لو نرود:</p>
-      <div class="flex gap-2">
-        <input id="rawApiKey" type="password" placeholder="sk-..." class="flex-1 ltr bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono" />
-        <button id="btnObfuscate" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium shrink-0">تبدیل</button>
-      </div>
-      <div id="obfResultBox" class="hidden space-y-1.5">
-        <p class="text-[11px] text-slate-400">این خط را در <code class="ltr text-amber-400">src/config/plans.js</code> جایگزین <code class="ltr">ENCRYPTED_KEY</code> کنید:</p>
-        <div class="flex gap-2 items-center">
-          <code id="obfOutput" class="flex-1 ltr bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-emerald-300 break-all"></code>
-          <button id="btnCopyObf" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs shrink-0">کپی</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Section 3: Activation Code Generator -->
-    <div class="rounded-2xl bg-[#111827] border border-slate-800 p-4 space-y-3">
-      <h2 class="text-sm font-bold text-amber-400">۳. ساخت کد فعال‌سازی یک‌بارمصرف (مخصوص یک گوشی)</h2>
-      <p class="text-xs text-slate-400">مشتری شناسه دستگاه (Device ID) نمایش‌داده‌شده در برنامه را برایتان می‌فرستد؛ کد ساخته‌شده فقط روی همان گوشی کار می‌کند:</p>
-      <div class="space-y-2">
-        <label class="block text-xs text-slate-300">شناسه گوشی مشتری (Device ID):</label>
-        <input id="custDeviceId" type="text" placeholder="مثال: AND-9F4A7C21 یا DEV-1234ABCD" class="w-full ltr bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono uppercase" />
-      </div>
+      <h2 class="text-sm font-bold text-amber-400">۲. ساخت کد فعال‌سازی یک‌بارمصرف (مخصوص یک گوشی)</h2>
+      <input id="custDeviceId" type="text" placeholder="شناسه گوشی مشتری (مثال: AND-7C7C46E3)" class="w-full ltr bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono uppercase" />
       <div class="grid grid-cols-2 gap-2">
-        <div>
-          <label class="block text-xs text-slate-300 mb-1">طرح:</label>
-          <select id="planSelect" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs">
-            <option value="PLUS">پلاس (۲۵ درخواست / ۶ ساعت)</option>
-            <option value="PRO">پرو (۵۰ درخواست / ۶ ساعت)</option>
-            <option value="ULTRA">اولترا (۱۰۰ درخواست / ۶ ساعت)</option>
-          </select>
-        </div>
-        <div>
-          <label class="block text-xs text-slate-300 mb-1">مدت زمان:</label>
-          <select id="durSelect" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs">
-            <option value="1W">۱ هفته (۷ روز)</option>
-            <option value="1M">۱ ماه (۳۰ روز)</option>
-          </select>
-        </div>
+        <select id="planSelect" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs">
+          <option value="PL">پلاس ($0.40)</option>
+          <option value="PR">پرو ($0.80)</option>
+          <option value="UL">اولترا ($1.60)</option>
+        </select>
+        <select id="cycleSelect" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs">
+          <option value="W">هفتگی (تقسیم به ۲۸ بازه ۶ ساعته)</option>
+          <option value="M">ماهانه (تقسیم به ۱۲۰ بازه ۶ ساعته)</option>
+        </select>
       </div>
-      <button id="btnGenCode" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition">ساخت کد فعال‌سازی اختصاصی</button>
+      <button id="btnGenCode" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">ساخت کد فعال‌سازی</button>
       <div id="codeResultBox" class="hidden rounded-xl bg-slate-950 border border-indigo-500/30 p-3 flex items-center justify-between gap-2">
         <code id="generatedCodeText" class="ltr text-sm font-mono font-bold text-indigo-300"></code>
         <button id="btnCopyCode" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs">کپی کد</button>
       </div>
       <p id="errMsg" class="text-xs text-rose-400 hidden"></p>
     </div>
+
+    <div class="rounded-2xl bg-[#111827] border border-slate-800 p-4 space-y-3">
+      <h2 class="text-sm font-bold text-emerald-400">۳. رمزنگاری کلید GapGPT برای plans.js</h2>
+      <div class="flex gap-2">
+        <input id="rawApiKey" type="password" placeholder="sk-..." class="flex-1 ltr bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono" />
+        <button id="btnObfuscate" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-medium shrink-0">تبدیل</button>
+      </div>
+      <div id="obfResultBox" class="hidden flex gap-2 items-center">
+        <code id="obfOutput" class="flex-1 ltr bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-emerald-300 break-all"></code>
+        <button id="btnCopyObf" class="px-3 py-2 rounded-lg bg-slate-800 text-xs shrink-0">کپی</button>
+      </div>
+    </div>
   </div>
 
   <script>
-    // Pure JS SHA-256 (works even without HTTPS)
-    function sha256(ascii) {
-      function rightRotate(value, amount) { return (value >>> amount) | (value << (32 - amount)); }
-      const mathPow = Math.pow, maxWord = mathPow(2, 32), lengthProperty = 'length';
-      let i, j, result = '';
-      const words = [], asciiBitLength = ascii[lengthProperty] * 8;
-      let hash = sha256.h = sha256.h || [], k = sha256.k = sha256.k || [], primeCounter = k[lengthProperty];
-      const isComposite = {};
-      for (let candidate = 2; primeCounter < 64; candidate++) {
-        if (!isComposite[candidate]) {
-          for (i = 0; i < 313; i += candidate) isComposite[i] = candidate;
-          hash[primeCounter] = (mathPow(candidate, .5) * maxWord) | 0;
-          k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
-        }
-      }
-      ascii += '\x80';
-      while (ascii[lengthProperty] % 64 - 56) ascii += '\x00';
-      for (i = 0; i < ascii[lengthProperty]; i++) {
-        j = ascii.charCodeAt(i);
-        if (j >> 8) return;
-        words[i >> 2] |= j << ((3 - i) % 4) * 8;
-      }
-      words[words[lengthProperty]] = ((asciiBitLength / maxWord) | 0);
-      words[words[lengthProperty]] = (asciiBitLength);
-      for (j = 0; j < words[lengthProperty];) {
-        const w = words.slice(j, j += 16), oldHash = hash;
-        hash = hash.slice(0, 8);
-        for (i = 0; i < 64; i++) {
-          const w15 = w[i - 15], w2 = w[i - 2];
-          const a = hash[0], e = hash[4];
-          const temp1 = hash[7] + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i] + (w[i] = (i < 16) ? w[i] : (w[i - 16] + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) | 0);
-          const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
-          hash = [(temp1 + temp2) | 0].concat(hash);
-          hash[4] = (hash[4] + temp1) | 0;
-        }
-        for (i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
-      }
-      for (i = 0; i < 8; i++) {
-        for (j = 3; j + 1; j--) {
-          const b = (hash[i] >> (j * 8)) & 255;
-          result += ((b < 16) ? 0 : '') + b.toString(16);
-        }
-      }
-      return result;
+    function fallbackCopy(txt) {
+      const ta = document.createElement('textarea');
+      ta.value = txt; ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.focus(); ta.select();
+      ta.setSelectionRange(0, txt.length);
+      try { document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
     }
-
     function copyText(txt, btn) {
-      if (navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
-      else {
-        const ta = document.createElement('textarea');
-        ta.value = txt; document.body.appendChild(ta); ta.select();
-        try { document.execCommand('copy'); } catch (e) {}
-        document.body.removeChild(ta);
-      }
-      const old = btn.textContent;
-      btn.textContent = 'کپی شد!';
-      setTimeout(() => btn.textContent = old, 1500);
+      const done = () => { const o = btn.textContent; btn.textContent = 'کپی شد!'; setTimeout(() => btn.textContent = o, 1500); };
+      if (location.protocol === 'file:') { fallbackCopy(txt); done(); return; }
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done).catch(() => { fallbackCopy(txt); done(); });
+      else { fallbackCopy(txt); done(); }
+    }
+    function hashStr(str) {
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return (h >>> 0).toString(36).toUpperCase().padStart(7, '0');
     }
 
-    document.getElementById('btnObfuscate').addEventListener('click', () => {
+    document.getElementById('btnGenCode').onclick = () => {
+      const devId = document.getElementById('custDeviceId').value.trim().toUpperCase();
+      const err = document.getElementById('errMsg');
+      err.classList.add('hidden');
+      if (!devId) { err.textContent = 'شناسه گوشی را وارد کنید.'; err.classList.remove('hidden'); return; }
+      const secret = document.getElementById('adminSecret').value.trim() || 'EAD-2026-SECRET';
+      const pCode = document.getElementById('planSelect').value;
+      const cCode = document.getElementById('cycleSelect').value;
+      const nonce = Math.random().toString(36).substring(2, 6).toUpperCase();
+      const sig = hashStr(`${devId}:${pCode}:${cCode}:${nonce}:${secret}`).slice(0, 6);
+      document.getElementById('generatedCodeText').textContent = `EAD-${pCode}${cCode}-${nonce}-${sig}`;
+      document.getElementById('codeResultBox').classList.remove('hidden');
+    };
+    document.getElementById('btnCopyCode').onclick = (e) => copyText(document.getElementById('generatedCodeText').textContent, e.target);
+
+    document.getElementById('btnObfuscate').onclick = () => {
       const key = document.getElementById('rawApiKey').value.trim();
       const secret = document.getElementById('adminSecret').value.trim() || 'EAD-2026-SECRET';
       if (!key) return;
       const bytes = [];
-      for (let i = 0; i < key.length; i++) {
-        bytes.push(key.charCodeAt(i) ^ secret.charCodeAt(i % secret.length));
-      }
+      for (let i = 0; i < key.length; i++) bytes.push(key.charCodeAt(i) ^ secret.charCodeAt(i % secret.length));
       document.getElementById('obfOutput').textContent = JSON.stringify(bytes);
       document.getElementById('obfResultBox').classList.remove('hidden');
-    });
-
-    document.getElementById('btnCopyObf').addEventListener('click', (e) => {
-      copyText(document.getElementById('obfOutput').textContent, e.target);
-    });
-
-    document.getElementById('btnGenCode').addEventListener('click', () => {
-      const devId = document.getElementById('custDeviceId').value.trim().toUpperCase();
-      const err = document.getElementById('errMsg');
-      err.classList.add('hidden');
-      if (!devId) {
-        err.textContent = 'لطفاً شناسه گوشی مشتری (Device ID) را وارد کنید.';
-        err.classList.remove('hidden');
-        return;
-      }
-      const secret = document.getElementById('adminSecret').value.trim() || 'EAD-2026-SECRET';
-      const plan = document.getElementById('planSelect').value;
-      const dur = document.getElementById('durSelect').value;
-      const nonce = Math.random().toString(16).substring(2, 6).toUpperCase();
-      const sig = sha256(`${devId}|${plan}|${dur}|${nonce}|${secret}`).slice(0, 8).toUpperCase();
-      const code = `${plan}-${dur}-${nonce}-${sig}`;
-      document.getElementById('generatedCodeText').textContent = code;
-      document.getElementById('codeResultBox').classList.remove('hidden');
-    });
-
-    document.getElementById('btnCopyCode').addEventListener('click', (e) => {
-      copyText(document.getElementById('generatedCodeText').textContent, e.target);
-    });
+    };
+    document.getElementById('btnCopyObf').onclick = (e) => copyText(document.getElementById('obfOutput').textContent, e.target);
   </script>
 </body>
 </html>
