@@ -1624,7 +1624,7 @@ function render() {
       if (isGeminiTtsModel(state.selectedModel)) {
         setStatus('🎙 در حال تبدیل متن به صوت با جمنای...');
         let audioDataUrl = '';
-        const ttsCandidates = [state.selectedModel, 'gemini-2.5-flash-tts', 'gemini-2.5-flash-preview-tts'].filter((v, i, a) => a.indexOf(v) === i);
+        const ttsCandidates = [state.selectedModel, 'gemini-3.8-flash-tts'].filter((v, i, a) => a.indexOf(v) === i);
 
         // مسیر ۱: استاندارد OpenAI /v1/audio/speech
         for (const tm of ttsCandidates) {

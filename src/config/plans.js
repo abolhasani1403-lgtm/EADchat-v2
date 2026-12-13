@@ -34,7 +34,7 @@ export const MODEL_PRICING_PER_1M = {
   'gemini-4-hydrogen': { input: 1.50, output: 7.50 },
   'gpt-6.2-sol': { input: 1.25, output: 5.00 },
   'claude-sonnet-5-5': { input: 3.00, output: 15.00 },
-  'gemini-2.5-flash-preview-tts': { input: 0.50, output: 10.00 },
+  'gemini-3.8-flash-tts': { input: 0.50, output: 10.00 },
   'claude-opus-5-5': { input: 4.00, output: 20.00 },
   'gpt-6-astra': { input: 5.00, output: 20.00 },
   'gemini-4-neon': { input: 3.50, output: 14.00 },
@@ -42,7 +42,7 @@ export const MODEL_PRICING_PER_1M = {
 };
 
 export const MODEL_TAGS = {
-  'gemini-2.5-flash-preview-tts': '🎙 تبدیل متن به صوت جمنای',
+  'gemini-3.8-flash-tts': '🎙 تبدیل متن به صوت جمنای',
   'dall-e-3': '🎨 تولید تصویر',
 };
 
@@ -100,7 +100,7 @@ export const PLANS = {
     shortName: 'Pro',
     minUsd: 2.00,
     creditUsd: 2.00,
-    models: ['gemini-4-hydrogen', 'gpt-6.2-sol', 'claude-sonnet-5-5', 'gemini-2.5-flash-preview-tts'],
+    models: ['gemini-4-hydrogen', 'gpt-6.2-sol', 'claude-sonnet-5-5', 'gemini-3.8-flash-tts'],
   },
   ultra: {
     name: 'اولترا',
