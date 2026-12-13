@@ -8,8 +8,16 @@ export const TELEGRAM_CHAT_ID = '1547107347';
 export const MODELS_LOCKED = true;
 export const DEFAULT_MODEL = 'gpt-6-luna';
 
-// ضریب نهایی هزینه مصرف (3.5x مطابق آخرین نسخه TestEhs)
+// ضریب نهایی هزینه مصرف (3.5x مطابق AdminConfig.java)
 export const COST_MARKUP = 3.5;
+
+// ضرایب سطوح مطابق Plans.java (در رابط کاربری و تلگرام مخفی می‌ماند)
+export const TIER_CHARGE_FACTORS = {
+  base: 0.80,
+  plus: 0.85,
+  pro: 0.90,
+  ultra: 0.95,
+};
 
 export const PLAN_ORDER = ['base', 'plus', 'pro', 'ultra'];
 
@@ -23,7 +31,7 @@ export const MODEL_PRICING_PER_1M = {
   'claude-opus-5-5': { input: 4.00, output: 20.00 },
 };
 
-// دسته‌بندی قیمتی مدل‌ها بر اساس نام مدل در صورت نبودن در جدول دقیق
+// دسته‌بندی قیمتی مدل‌ها بر اساس نام مدل
 export function lookupRate(modelName) {
   const key = String(modelName || '').toLowerCase().trim();
   if (MODEL_PRICING_PER_1M[key]) return MODEL_PRICING_PER_1M[key];
@@ -39,7 +47,23 @@ export function lookupRate(modelName) {
   return DEFAULT_PRICE_PER_1M;
 }
 
-// اعتبار کل هر طرح بر مبنای دلار (پایه Base معادل ۰.۲ دلار و هر سطح ۲ برابر)
+// محاسبه دقیق هزینه مطابق AdminConfig.estimateCostUsd و Plans.recordUsage
+export function estimateBilledCostUsd(modelName, promptTokens, completionTokens, kind = 'text', tier = 'base') {
+  let base = 0;
+  if (kind === 'image') {
+    base = 0.04;
+  } else if (kind === 'audio') {
+    base = 0.015;
+  } else {
+    const rate = lookupRate(modelName);
+    base = ((promptTokens * rate.input) + (completionTokens * rate.output)) / 1000000;
+  }
+  const baseCost = Math.max(0.0001, base * COST_MARKUP);
+  const factor = TIER_CHARGE_FACTORS[tier] || TIER_CHARGE_FACTORS.base;
+  return baseCost / factor;
+}
+
+// اعتبار کل هر طرح بر مبنای دلار
 export const PLANS = {
   base: {
     name: 'پایه (Base)',

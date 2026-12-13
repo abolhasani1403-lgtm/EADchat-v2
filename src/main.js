@@ -1,8 +1,8 @@
 import { Device } from '@capacitor/device';
 import {
-  PLANS, PLAN_ORDER, MODELS_LOCKED, DEFAULT_MODEL, COST_MARKUP,
+  PLANS, PLAN_ORDER, DEFAULT_MODEL,
   ADMIN_SECRET, ENCRYPTED_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
-  lookupRate,
+  estimateBilledCostUsd,
 } from './config/plans.js';
 
 const STORAGE_KEY = 'eadchat_app_state_v6';
@@ -126,7 +126,6 @@ async function pollTelegramUpdates() {
       }
       if (state.handledUpdateIds.includes(uid)) continue;
 
-      // 1. مدیریت دکمه‌های شیشه‌ای تلگرام برای فعال‌سازی (بدون نیاز به کد دستی)
       if (upd.callback_query) {
         const cb = upd.callback_query;
         const fromChatId = String(cb.message?.chat?.id || cb.from?.id || '');
@@ -142,8 +141,6 @@ async function pollTelegramUpdates() {
             state.planCycle = cycle === 'monthly' ? 'monthly' : 'weekly';
             state.creditTotalUsd = PLANS[planKey].creditUsd;
             state.creditRemainingUsd = PLANS[planKey].creditUsd;
-            state.windowSpentUsd = 0;
-            state.windowStart = Date.now();
             state.pendingActivation = false;
             state.selectedModel = getModelsForPlan(planKey)[0] || DEFAULT_MODEL;
             stateChanged = true;
@@ -166,7 +163,6 @@ async function pollTelegramUpdates() {
         continue;
       }
 
-      // 2. دستورات متنی گزارش‌گیری تلگرام
       const msg = upd.message;
       if (!msg || String(msg.chat?.id) !== String(TELEGRAM_CHAT_ID)) continue;
       const txt = (msg.text || '').trim().toUpperCase();
@@ -178,7 +174,7 @@ async function pollTelegramUpdates() {
         const pct = getUsageStats();
         const recent = state.tokenLogs.slice(0, 5).map(l => `- ${l.model}: In ${l.in} / Out ${l.out}`).join('\n') || 'ندارد';
         await sendTelegramMessage(
-          `📊 گزارش مصرف\nID: ${deviceId}\nطرح: ${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})\nباقی‌مانده کل: ${pct.totalRemainingPct.toFixed(1)}%\nباقی‌مانده ۶ ساعته: ${pct.windowRemainingPct.toFixed(1)}%\nتوکن کل: In ${state.totalInputTokens} | Out ${state.totalOutputTokens}\n\nآخرین درخواست‌ها:\n${recent}`
+          `📊 گزارش مصرف\nID: ${deviceId}\nطرح: ${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})\nباقی‌مانده کل: ${pct.totalRemainingPct.toFixed(1)}%\nتوکن کل: In ${state.totalInputTokens} | Out ${state.totalOutputTokens}\n\nآخرین درخواست‌ها:\n${recent}`
         );
       }
     }
@@ -195,7 +191,6 @@ function startActivationPoller() {
   activationPollingTimer = setInterval(pollTelegramUpdates, intervalMs);
 }
 
-// تشخیص هوشمند نیاز به جستجوی وب
 function shouldAutoWebSearch(prompt) {
   const q = String(prompt || '').toLowerCase();
   const triggers = [
@@ -283,12 +278,10 @@ function loadState() {
     creditTotalUsd: PLANS.base.creditUsd,
     creditRemainingUsd: PLANS.base.creditUsd,
     totalSpentUsd: 0,
-    windowSpentUsd: 0,
-    windowStart: Date.now(),
     handledUpdateIds: [],
     lastUpdateId: 0,
     selectedModel: DEFAULT_MODEL,
-    webSearchMode: 'auto', // 'auto' | 'on' | 'off'
+    webSearchMode: 'auto',
     totalInputTokens: 0,
     totalOutputTokens: 0,
     masterUnlocked: false,
@@ -309,38 +302,20 @@ let masterTapCount = 0;
 let chartCounter = 0;
 let logStartDate = todayStr(-1);
 let logEndDate = todayStr(0);
-let pendingAttachments = []; // { id, name, type: 'image'|'text', dataUrl, textContent, sizeLabel }
+let pendingAttachments = [];
 let selectedReqPlan = 'plus';
 let selectedReqCycle = 'weekly';
 
 function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} }
 
-function getWindowCount() {
-  return state.planCycle === 'monthly' ? 120 : 28;
-}
-
 function getUsageStats() {
   const totalUsd = Math.max(0.01, state.creditTotalUsd || PLANS[state.activePlan]?.creditUsd || 0.2);
   const remUsd = Math.max(0, state.creditRemainingUsd ?? totalUsd);
   const totalRemainingPct = Math.min(100, Math.max(0, (remUsd / totalUsd) * 100));
-
-  const windowBudgetUsd = totalUsd / getWindowCount();
-  const winSpent = Math.max(0, state.windowSpentUsd || 0);
-  const winRemUsd = Math.max(0, windowBudgetUsd - winSpent);
-  const windowRemainingPct = Math.min(100, Math.max(0, (winRemUsd / windowBudgetUsd) * 100));
-
-  const msLeft = Math.max(0, (state.windowStart + 6 * 3600000) - Date.now());
-  const hLeft = Math.floor(msLeft / 3600000);
-  const mLeft = Math.floor((msLeft % 3600000) / 60000);
-
-  return { totalUsd, remUsd, totalRemainingPct, windowBudgetUsd, winRemUsd, windowRemainingPct, hLeft, mLeft };
+  return { totalUsd, remUsd, totalRemainingPct };
 }
 
-function checkWindowAndPlan() {
-  if (Date.now() - (state.windowStart || 0) >= 6 * 3600000) {
-    state.windowSpentUsd = 0;
-    state.windowStart = Date.now();
-  }
+function checkPlanState() {
   if (state.activePlan !== 'base' && (state.creditRemainingUsd ?? 0) <= 0) {
     state.activePlan = 'base';
     state.planCycle = 'weekly';
@@ -348,7 +323,6 @@ function checkWindowAndPlan() {
     state.creditTotalUsd = PLANS.base.creditUsd;
     state.creditRemainingUsd = 0;
   }
-  // قفل پیش از فعال‌سازی روی مدل پیش‌فرض
   if (!state.isActivated) {
     state.selectedModel = DEFAULT_MODEL;
   } else {
@@ -372,36 +346,54 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
   let s = String(text || '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  // Extract chartjs blocks first
+  // محافظت از بلوک‌های کد و نمودار با جای‌گذاری موقت تا # داخل کد تغییر نکند
+  const placeholders = [];
+  const putPh = (html) => {
+    const idx = placeholders.length;
+    placeholders.push(html);
+    return `@@EAD_PH_${idx}@@`;
+  };
+
   s = s.replace(/```chartjs\n([\s\S]*?)```/g, (_, jsonStr) => {
     const cid = `ead_chart_${++chartCounter}`;
     pendingCharts.push({ id: cid, raw: jsonStr });
-    return `<div class="my-3 p-3 rounded-xl bg-slate-900/90 border border-slate-700 ltr"><div class="relative h-60"><canvas id="${cid}"></canvas></div></div>`;
+    return putPh(`<div class="my-3 p-3 rounded-xl bg-slate-900/90 border border-slate-700 ltr"><div class="relative h-60"><canvas id="${cid}"></canvas></div></div>`);
   });
 
-  // Markdown code blocks
   s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) =>
-    `<div class="my-2 rounded-xl overflow-hidden border border-slate-700 bg-[#0d1117] text-slate-100 ltr"><div class="px-3 py-1 bg-slate-800 text-[10px] text-slate-300 flex justify-between"><span>${lang || 'code'}</span></div><pre class="p-3 overflow-x-auto text-xs"><code>${code}</code></pre></div>`
+    putPh(`<div class="my-2 rounded-xl overflow-hidden border border-slate-700 bg-[#0d1117] text-slate-100 ltr"><div class="px-3 py-1 bg-slate-800 text-[10px] text-slate-300">${lang || 'code'}</div><pre class="p-3 overflow-x-auto text-xs"><code>${code}</code></pre></div>`)
   );
-  // Markdown images
+
+  // تبدیل تیترهای مارک‌داون (#، ##، ### و...) به عنوان تمیز بدون نمایش علامت #
+  s = s.replace(/^\s*#{1,6}\s+(.+)$/gm, (_, heading) =>
+    `<div class="font-bold text-indigo-400 text-[15px] mt-3 mb-1">${heading.trim()}</div>`
+  );
+
+  // تبدیل خط جداکننده (--- یا ***)
+  s = s.replace(/^\s*[-*_]{3,}\s*$/gm, '<hr class="my-2 border-slate-300/30 dark:border-slate-700/60" />');
+
+  // تبدیل بولت‌لیست‌های مارک‌داون
+  s = s.replace(/^\s*[-*]\s+(.+)$/gm, '<div class="pr-3 relative"><span class="absolute right-0 text-indigo-400">•</span>$1</div>');
+
+  // تصاویر و لینک‌ها
   s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+|data:image\/[^\s)]+)\)/g, (_, alt, url) =>
     `<div class="my-2"><img src="${url}" alt="${alt}" class="rounded-xl max-w-full border border-slate-700" /><a href="${url}" target="_blank" rel="noopener noreferrer" class="text-[11px] text-indigo-400 underline block mt-1">باز کردن تصویر</a></div>`
   );
-  // Clickable markdown links [label](url)
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) =>
     `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline">${label}</a>`
   );
-  // Audio links
   s = s.replace(/(https?:\/\/[^\s<]+\.(?:mp3|wav|ogg|m4a)(?:\?[^\s<]*)?)/gi, (url) =>
     `<div class="my-2 ltr"><audio controls src="${url}" class="w-full"></audio></div>`
   );
-  // Standalone raw URLs (not already inside href/src)
   s = s.replace(/(^|[\s>])(https?:\/\/[^\s<]+)/g, (_, prefix, url) =>
     `${prefix}<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline ltr inline-block break-all">${url}</a>`
   );
   s = s.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-indigo-400 text-xs font-mono ltr">$1</code>');
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/\n/g, '<br>');
+
+  // بازگردانی بلوک‌های کد و نمودار
+  s = s.replace(/@@EAD_PH_(\d+)@@/g, (_, idx) => placeholders[Number(idx)] || '');
 
   let mediaHtml = '';
   if (Array.isArray(attachments) && attachments.length > 0) {
@@ -429,7 +421,6 @@ function exportChatAsPdf(chat) {
     showToast('گفتگویی برای خروجی PDF وجود ندارد.');
     return;
   }
-  // تبدیل نمودارهای Chart.js به تصویر موقت برای کیفیت بالا در چاپ PDF
   const canvases = document.querySelectorAll('#msgList canvas');
   const replaced = [];
   canvases.forEach((cv) => {
@@ -452,7 +443,7 @@ function exportChatAsPdf(chat) {
 }
 
 function render() {
-  checkWindowAndPlan();
+  checkPlanState();
   document.documentElement.classList.toggle('dark', state.theme === 'dark');
   const plan = PLANS[state.activePlan] || PLANS.base;
   const availableModels = getModelsForPlan(state.activePlan);
@@ -469,42 +460,45 @@ function render() {
   const searchLabel = state.webSearchMode === 'auto' ? 'هوشمند' : (state.webSearchMode === 'on' ? 'روشن' : 'خاموش');
 
   document.getElementById('app').innerHTML = `
+    <!-- Backdrop برای بستن منوی کشویی با لمس بیرون منو -->
+    <div id="sidebarBackdrop" class="fixed inset-0 z-30 bg-black/50 hidden md:hidden"></div>
+
+    <!-- منوی کشویی (سه خط بالا سمت راست): بدون گفتگوها، بدون گفتگوی جدید، بدون دکمه تنظیمات -->
     <aside id="sidebar" class="fixed md:static inset-y-0 right-0 z-40 w-72 bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 flex flex-col transform translate-x-full md:translate-x-0 transition-transform">
       <div class="p-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
         <div class="flex items-center gap-2.5">
           <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white font-bold shadow">E</div>
-          <div><div class="font-bold text-sm">EADchat</div><div class="text-[11px] text-slate-400">دستیار هوشمند</div></div>
+          <div><div class="font-bold text-sm">EADchat</div><div class="text-[11px] text-slate-400">منوی کاربری</div></div>
         </div>
         <button id="btnCloseSidebar" class="md:hidden p-1.5 text-slate-400">✕</button>
       </div>
-      <div class="p-3"><button id="btnNewChat" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">+ گفتگوی جدید</button></div>
-      <div class="flex-1 overflow-y-auto px-3 space-y-1 scrollbar-thin">
-        ${state.chats.map(c => `
-          <div class="flex items-center gap-1 group">
-            <div data-cid="${c.id}" class="chat-item flex-1 px-3 py-2 rounded-xl text-xs cursor-pointer truncate ${c.id === chat.id ? 'bg-indigo-500/15 text-indigo-400 font-medium' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}">${String(c.title).replace(/</g,'&lt;')}</div>
-            ${state.chats.length > 1 ? `<button data-del-cid="${c.id}" class="del-chat-btn opacity-60 hover:opacity-100 px-1.5 py-1 text-[11px] text-rose-400" title="حذف">🗑</button>` : ''}
-          </div>`).join('')}
-      </div>
-      <div class="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
-        <div class="p-3 rounded-xl bg-slate-100 dark:bg-slate-900 space-y-2">
+
+      <div class="p-3 space-y-3 text-xs flex-1 overflow-y-auto scrollbar-thin">
+        <!-- ۱. ارتقا طرح -->
+        <button id="btnOpenActivate" class="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow-sm">⬆️ ارتقا طرح و فعال‌سازی</button>
+
+        <!-- ۲. میزان باقی‌مانده اعتبار -->
+        <div class="p-3 rounded-xl bg-slate-100 dark:bg-slate-900 space-y-2 border border-slate-200 dark:border-slate-800">
           <div class="flex justify-between items-center">
             <span class="font-bold text-indigo-400">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span>
             <span class="font-mono font-bold text-emerald-400">${stats.totalRemainingPct.toFixed(1)}%</span>
           </div>
           ${renderCreditBarHtml(stats.totalRemainingPct, 'bg-indigo-500')}
-          <div class="flex justify-between text-[10px] text-slate-400">
-            <span>سهمیه ۶ ساعته:</span>
-            <span class="font-mono text-emerald-400">${stats.windowRemainingPct.toFixed(1)}%</span>
-          </div>
+          <div class="text-[10px] text-slate-400">میزان باقی‌مانده اعتبار</div>
         </div>
-        <div class="grid grid-cols-3 gap-1">
-          <button id="btnOpenActivate" class="py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium">ارتقا طرح</button>
-          <button id="btnOpenLogs" class="py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium">لاگ مصرف</button>
-          <button id="btnOpenSettingsSide" class="py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-medium">تنظیمات</button>
+
+        <!-- ۳. لاگ مصرف -->
+        <button id="btnOpenLogs" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium">📊 لاگ مصرف</button>
+
+        <!-- ۴. حالت صفحه نمایش -->
+        <div class="flex items-center justify-between p-3 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          <span>حالت صفحه نمایش:</span>
+          <button id="btnThemeSidebar" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-medium">${state.theme === 'dark' ? '🌙 تاریک' : '☀️ روشن'}</button>
         </div>
       </div>
     </aside>
 
+    <!-- صفحه اصلی: بدون نمایش میزان اعتبار -->
     <main class="flex-1 flex flex-col min-w-0">
       <header class="h-14 border-b border-slate-200 dark:border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
@@ -513,7 +507,6 @@ function render() {
             <span class="truncate">${state.selectedModel}</span>
             <span class="text-[10px] text-slate-400">▾</span>
           </button>
-          ${!state.isActivated ? `<span class="hidden sm:inline text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400">پیش‌فرض</span>` : ''}
         </div>
         <div class="flex items-center gap-1.5">
           <button id="btnHeaderNewChat" class="px-2.5 py-1.5 rounded-xl bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-400 text-xs font-medium" title="گفتگوی جدید">+ جدید</button>
@@ -529,7 +522,7 @@ function render() {
           <div class="text-center pt-14 space-y-3 max-w-md mx-auto">
             <div class="w-12 h-12 mx-auto rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white text-xl font-bold shadow-lg">E</div>
             <h2 class="text-xl font-bold">EADchat آماده پاسخگویی است</h2>
-            <p class="text-xs text-slate-400">مدل فعال: <span class="font-mono text-indigo-400">${state.selectedModel}</span> • طرح: <span class="text-emerald-400">${plan.name}</span></p>
+            <p class="text-xs text-slate-400">مدل فعال: <span class="font-mono text-indigo-400">${state.selectedModel}</span></p>
             ${!state.isActivated ? `<button id="btnBannerActivate" class="mt-2 px-4 py-2 rounded-xl bg-amber-600/20 border border-amber-500/40 text-amber-400 text-xs hover:bg-amber-600/30">🔓 ارتقا طرح و باز کردن تمام مدل‌ها</button>` : ''}
           </div>` :
           chat.messages.map((m, idx) => m.role === 'user'
@@ -558,7 +551,6 @@ function render() {
           <button id="btnToggleSearch" class="px-3 py-1 rounded-full text-[11px] font-medium border transition ${state.webSearchMode !== 'off' ? 'bg-emerald-500/20 border-emerald-500 text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'}">
             🌐 جستجوی وب: ${searchLabel}
           </button>
-          <span class="text-[10px] text-slate-400">اعتبار کل: <strong class="font-mono text-indigo-400">${stats.totalRemainingPct.toFixed(1)}%</strong> • ۶ ساعته: <strong class="font-mono text-emerald-400">${stats.windowRemainingPct.toFixed(0)}%</strong></span>
         </div>
         <div class="flex gap-2 items-end">
           <input id="fileInput" type="file" accept="image/*,.txt,.md,.json,.csv,.py,.js,.html,.css,.c,.cpp,.java" multiple class="hidden" />
@@ -570,7 +562,7 @@ function render() {
     </main>
 
     <!-- Modal: Models Panel -->
-    <div id="modalModels" class="fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
+    <div id="modalModels" class="modal-overlay fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
       <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-3">
         <div class="flex justify-between items-center"><h3 class="font-bold text-sm">انتخاب مدل هوش مصنوعی</h3><button id="btnCloseModels">✕</button></div>
         <div class="space-y-2 max-h-80 overflow-y-auto scrollbar-thin">
@@ -590,8 +582,8 @@ function render() {
       </div>
     </div>
 
-    <!-- Modal: Telegram Activation (بدون ورود دستی کد و بدون دکمه کپی کد دستگاه) -->
-    <div id="modalAct" class="fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
+    <!-- Modal: Telegram Activation -->
+    <div id="modalAct" class="modal-overlay fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
       <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4">
         <div class="flex justify-between items-center"><h3 class="font-bold text-sm">فعال‌سازی و ارتقای طرح</h3><button id="btnCloseAct">✕</button></div>
         <p class="text-xs text-slate-400 leading-relaxed">طرح و دوره مورد نظر خود را انتخاب کنید و دکمه درخواست را بزنید. به محض تایید مدیر در تلگرام، اشتراک شما به صورت خودکار فعال می‌شود.</p>
@@ -615,25 +607,34 @@ function render() {
       </div>
     </div>
 
-    <!-- Modal: Settings -->
-    <div id="modalSettings" class="fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
-      <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4">
-        <div class="flex justify-between items-center"><h3 class="font-bold text-sm">⚙️ تنظیمات و وضعیت اشتراک</h3><button id="btnCloseSettings">✕</button></div>
+    <!-- Modal: Settings (شامل جدید، پروژه‌ها و گفتگوها، وضعیت اشتراک و تنظیمات) -->
+    <div id="modalSettings" class="modal-overlay fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
+      <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full max-h-[88vh] overflow-y-auto p-5 space-y-4 scrollbar-thin">
+        <div class="flex justify-between items-center"><h3 class="font-bold text-sm">⚙️ تنظیمات و پروژه‌ها</h3><button id="btnCloseSettings">✕</button></div>
+
+        <!-- بخش جدید: پروژه و گفتگوها منتقل‌شده به ستینگ -->
+        <div class="rounded-xl bg-slate-100 dark:bg-slate-900 p-3.5 space-y-2.5 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="font-bold text-slate-300">پروژه‌ها و گفتگوها</span>
+            <button id="btnSettingsNewChat" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium">+ گفتگوی جدید</button>
+          </div>
+          <div class="max-h-44 overflow-y-auto space-y-1 scrollbar-thin">
+            ${state.chats.map(c => `
+              <div class="flex items-center gap-1">
+                <div data-cid="${c.id}" class="chat-item flex-1 px-2.5 py-2 rounded-lg text-xs cursor-pointer truncate ${c.id === chat.id ? 'bg-indigo-500/20 text-indigo-400 font-medium' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">${String(c.title).replace(/</g,'&lt;')}</div>
+                ${state.chats.length > 1 ? `<button data-del-cid="${c.id}" class="del-chat-btn opacity-70 hover:opacity-100 px-1.5 py-1 text-[11px] text-rose-400" title="حذف">🗑</button>` : ''}
+              </div>`).join('')}
+          </div>
+        </div>
 
         <div class="rounded-xl bg-slate-100 dark:bg-slate-900 p-3.5 space-y-3 text-xs">
           <div class="flex justify-between items-center">
             <span>طرح فعال:</span>
             <span class="font-bold text-indigo-400">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span>
           </div>
-
           <div>
-            <div class="flex justify-between mb-1"><span>باقی‌مانده کل (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'}):</span><span class="font-mono font-bold text-indigo-400">${stats.totalRemainingPct.toFixed(1)}%</span></div>
+            <div class="flex justify-between mb-1"><span>باقی‌مانده کل:</span><span class="font-mono font-bold text-indigo-400">${stats.totalRemainingPct.toFixed(1)}%</span></div>
             ${renderCreditBarHtml(stats.totalRemainingPct, 'bg-indigo-500')}
-          </div>
-
-          <div>
-            <div class="flex justify-between mb-1"><span>باقی‌مانده بازه ۶ ساعته (${stats.hLeft}س ${stats.mLeft}د تا ریست):</span><span class="font-mono font-bold text-emerald-400">${stats.windowRemainingPct.toFixed(1)}%</span></div>
-            ${renderCreditBarHtml(stats.windowRemainingPct, 'bg-emerald-500')}
           </div>
         </div>
 
@@ -658,12 +659,12 @@ function render() {
           <input id="masterSecretInp" type="password" placeholder="رمز سازنده" class="w-full ltr bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs" />
           <button id="btnMasterUnlock" class="w-full py-1.5 rounded-lg bg-amber-600 text-white text-xs">ورود به حالت مستر</button>
         </div>
-        <div id="versionTap" class="text-center text-[10px] text-slate-500 cursor-pointer select-none">EADchat v2.4</div>
+        <div id="versionTap" class="text-center text-[10px] text-slate-500 cursor-pointer select-none">EADchat v2.5</div>
       </div>
     </div>
 
     <!-- Modal: Date-Filtered Consumption Logs -->
-    <div id="modalLogs" class="fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
+    <div id="modalLogs" class="modal-overlay fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
       <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full max-h-[88vh] overflow-y-auto p-5 space-y-3 scrollbar-thin">
         <div class="flex justify-between items-center"><h3 class="font-bold text-sm">لاگ مصرف توکن‌ها</h3><button id="btnCloseLogs">✕</button></div>
         <div class="grid grid-cols-2 gap-2 text-xs">
@@ -695,7 +696,7 @@ function render() {
     });
   }
 
-  // Render Chart.js charts with smooth Catmull-Rom-like curves
+  // Render Chart.js charts
   if (typeof window.Chart === 'function') {
     pendingCharts.forEach(c => {
       const canvas = document.getElementById(c.id);
@@ -724,9 +725,28 @@ function render() {
   const openModal = (id) => { const m = document.getElementById(id); if (m) { m.classList.remove('hidden'); m.classList.add('flex'); } };
   const closeModal = (id) => { const m = document.getElementById(id); if (m) { m.classList.add('hidden'); m.classList.remove('flex'); } };
 
-  document.getElementById('btnOpenSidebar').onclick = () => document.getElementById('sidebar').classList.remove('translate-x-full');
-  document.getElementById('btnCloseSidebar').onclick = () => document.getElementById('sidebar').classList.add('translate-x-full');
+  const openSidebar = () => {
+    document.getElementById('sidebar').classList.remove('translate-x-full');
+    document.getElementById('sidebarBackdrop').classList.remove('hidden');
+  };
+  const closeSidebar = () => {
+    document.getElementById('sidebar').classList.add('translate-x-full');
+    document.getElementById('sidebarBackdrop').classList.add('hidden');
+  };
+
+  document.getElementById('btnOpenSidebar').onclick = openSidebar;
+  document.getElementById('btnCloseSidebar').onclick = closeSidebar;
+  document.getElementById('sidebarBackdrop').onclick = closeSidebar;
+
+  // بستن تمام مودال‌ها با لمس یا کلیک بیرون از کادر منو
+  document.querySelectorAll('.modal-overlay').forEach(overlay => {
+    overlay.onclick = (e) => {
+      if (e.target === overlay) closeModal(overlay.id);
+    };
+  });
+
   document.getElementById('btnTheme').onclick = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; saveState(); render(); openModal('modalSettings'); };
+  document.getElementById('btnThemeSidebar').onclick = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; saveState(); render(); };
 
   document.getElementById('btnToggleSearch').onclick = () => {
     const order = ['auto', 'on', 'off'];
@@ -742,8 +762,9 @@ function render() {
   });
 
   const startNewChat = () => {
+    closeSidebar();
+    closeModal('modalSettings');
     if (chat && chat.messages.length === 0) {
-      document.getElementById('sidebar').classList.add('translate-x-full');
       document.getElementById('chatInput').focus();
       return;
     }
@@ -756,18 +777,25 @@ function render() {
     saveState(); render();
   };
 
-  document.getElementById('btnNewChat').onclick = startNewChat;
   document.getElementById('btnHeaderNewChat').onclick = startNewChat;
+  document.getElementById('btnSettingsNewChat').onclick = startNewChat;
   document.getElementById('btnExportPdf').onclick = () => exportChatAsPdf(chat);
 
-  document.querySelectorAll('.chat-item').forEach(el => { el.onclick = () => { state.activeChatId = el.dataset.cid; saveState(); render(); }; });
+  document.querySelectorAll('.chat-item').forEach(el => {
+    el.onclick = () => {
+      state.activeChatId = el.dataset.cid;
+      saveState();
+      closeModal('modalSettings');
+      render();
+    };
+  });
   document.querySelectorAll('.del-chat-btn').forEach(btn => {
     btn.onclick = (e) => {
       e.stopPropagation();
       const delId = btn.dataset.delCid;
       state.chats = state.chats.filter(c => c.id !== delId);
       if (state.activeChatId === delId) state.activeChatId = state.chats[0].id;
-      saveState(); render();
+      saveState(); render(); openModal('modalSettings');
     };
   });
 
@@ -788,7 +816,7 @@ function render() {
     };
   });
 
-  document.getElementById('btnOpenActivate').onclick = () => openModal('modalAct');
+  document.getElementById('btnOpenActivate').onclick = () => { closeSidebar(); openModal('modalAct'); };
   const btnBannerAct = document.getElementById('btnBannerActivate');
   if (btnBannerAct) btnBannerAct.onclick = () => openModal('modalAct');
   document.getElementById('btnCloseAct').onclick = () => closeModal('modalAct');
@@ -837,12 +865,11 @@ function render() {
     }
   };
 
-  document.getElementById('btnOpenSettingsSide').onclick = () => openModal('modalSettings');
   document.getElementById('btnOpenSettingsHeader').onclick = () => openModal('modalSettings');
   document.getElementById('btnCloseSettings').onclick = () => closeModal('modalSettings');
   document.getElementById('btnCopyUserId').onclick = () => copyToClipboard(deviceId, 'شناسه شما کپی شد!');
 
-  document.getElementById('btnOpenLogs').onclick = () => openModal('modalLogs');
+  document.getElementById('btnOpenLogs').onclick = () => { closeSidebar(); openModal('modalLogs'); };
   document.getElementById('btnCloseLogs').onclick = () => closeModal('modalLogs');
   document.getElementById('logStartInp').onchange = (e) => { logStartDate = e.target.value; render(); openModal('modalLogs'); };
   document.getElementById('logEndInp').onchange = (e) => { logEndDate = e.target.value; render(); openModal('modalLogs'); };
@@ -857,7 +884,6 @@ function render() {
     } else { showToast('رمز اشتباه است'); }
   };
 
-  // Attachments
   document.getElementById('btnAttach').onclick = () => document.getElementById('fileInput').click();
   document.getElementById('fileInput').onchange = async (e) => {
     const files = Array.from(e.target.files || []);
@@ -876,7 +902,6 @@ function render() {
     btn.onclick = () => { pendingAttachments.splice(Number(btn.dataset.rmAtt), 1); render(); };
   });
 
-  // Enter to send on desktop (Shift+Enter for newline)
   document.getElementById('chatInput').onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -886,15 +911,11 @@ function render() {
 
   document.getElementById('btnSend').onclick = async () => {
     if (isSending) return;
-    checkWindowAndPlan();
+    checkPlanState();
     const curStats = getUsageStats();
     if (curStats.remUsd <= 0) {
       showToast('موجودی اعتبار شما به پایان رسیده است!');
       openModal('modalAct');
-      return;
-    }
-    if (curStats.winRemUsd <= 0) {
-      showToast(`سهمیه ۶ ساعته تمام شده! ${curStats.hLeft} ساعت و ${curStats.mLeft} دقیقه دیگر صبر کنید.`);
       return;
     }
     const apiKey = getApiKey();
@@ -965,11 +986,12 @@ function render() {
       state.totalInputTokens += inTok;
       state.totalOutputTokens += outTok;
 
-      const pricing = lookupRate(state.selectedModel);
-      const rawCost = ((inTok * pricing.input) + (outTok * pricing.output)) / 1000000;
-      const costUsd = rawCost * COST_MARKUP;
+      const hasImages = Array.isArray(choiceMsg.images) && choiceMsg.images.length > 0;
+      const hasAudio = Boolean(choiceMsg.audio?.data || choiceMsg.audio?.url);
+      const kind = hasImages ? 'image' : (hasAudio ? 'audio' : 'text');
+
+      const costUsd = estimateBilledCostUsd(state.selectedModel, inTok, outTok, kind, state.activePlan);
       state.totalSpentUsd = (state.totalSpentUsd || 0) + costUsd;
-      state.windowSpentUsd = (state.windowSpentUsd || 0) + costUsd;
       state.creditRemainingUsd = Math.max(0, (state.creditRemainingUsd ?? 0) - costUsd);
 
       state.tokenLogs.unshift({
