@@ -371,6 +371,7 @@ let activeProjectFilter = '';
 let showArchivedChats = false;
 let openChatMenuId = '';
 let openChatMenuPos = { top: 100, left: 24 };
+let pendingDeleteProjectId = '';
 let chatDraft = '';
 let scrollToLastUserPrompt = false;
 let keepUserPromptAtTop = false;
@@ -485,6 +486,18 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
   return s + mediaHtml;
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = String(reader.result || '');
+      resolve(res.includes(',') ? res.split(',')[1] : res);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
 async function exportLastResponseAsPdf(chat) {
   if (!chat || !Array.isArray(chat.messages) || chat.messages.length === 0) {
     showToast('پاسخی برای تبدیل به PDF وجود ندارد.');
@@ -525,7 +538,7 @@ async function exportLastResponseAsPdf(chat) {
 
   const wrapper = document.createElement('div');
   wrapper.setAttribute('dir', 'rtl');
-  wrapper.style.cssText = 'position:fixed;left:-99999px;top:0;width:720px;background:#ffffff;color:#0f172a;padding:24px;font-family:Vazirmatn,sans-serif;font-size:13px;line-height:1.8;';
+  wrapper.style.cssText = 'position:fixed;top:0;left:0;z-index:-1;width:700px;max-width:95vw;background:#ffffff;color:#0f172a;padding:20px;font-family:Vazirmatn,sans-serif;font-size:13px;line-height:1.8;pointer-events:none;';
   const titleEl = document.createElement('div');
   titleEl.style.cssText = 'font-weight:700;font-size:15px;color:#4f46e5;margin-bottom:12px;border-bottom:1px solid #e2e8f0;padding-bottom:8px;';
   titleEl.textContent = `EADchat • ${chat.title || 'پاسخ'}`;
@@ -534,59 +547,92 @@ async function exportLastResponseAsPdf(chat) {
   wrapper.appendChild(clone);
   document.body.appendChild(wrapper);
 
-  const filename = `EADchat-response-${new Date().toISOString().slice(0, 10)}.pdf`;
+  const defaultName = `EADchat-${new Date().toISOString().slice(0, 10)}.pdf`;
   try {
-    if (typeof window.html2pdf === 'function') {
-      setStatus('📄 در حال ساخت فایل PDF...');
-      const blob = await window.html2pdf()
-        .set({
-          margin: 10,
-          filename,
-          image: { type: 'jpeg', quality: 0.96 },
-          html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
-          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-        })
-        .from(wrapper)
-        .outputPdf('blob');
-      setStatus('', 0);
-
-      if (typeof window.showSaveFilePicker === 'function') {
-        try {
-          const handle = await window.showSaveFilePicker({
-            suggestedName: filename,
-            types: [{ description: 'PDF Document', accept: { 'application/pdf': ['.pdf'] } }],
-          });
-          const writable = await handle.createWritable();
-          await writable.write(blob);
-          await writable.close();
-          showToast('فایل PDF با موفقیت ذخیره شد.');
-          wrapper.remove();
-          return;
-        } catch (pickerErr) {
-          if (pickerErr?.name === 'AbortError') {
-            wrapper.remove();
-            return;
-          }
-        }
-      }
-
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showToast('فایل PDF دانلود شد.');
-    } else {
+    if (typeof window.html2pdf !== 'function') {
+      wrapper.remove();
       window.print();
+      return;
     }
+
+    setStatus('📄 در حال ساخت فایل PDF...');
+    await new Promise(r => setTimeout(r, 80));
+
+    const blob = await window.html2pdf()
+      .set({
+        margin: 10,
+        filename: defaultName,
+        image: { type: 'jpeg', quality: 0.96 },
+        html2canvas: { scale: 2, useCORS: true, allowTaint: true, backgroundColor: '#ffffff', scrollX: 0, scrollY: 0 },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      })
+      .from(wrapper)
+      .outputPdf('blob');
+    setStatus('', 0);
+    wrapper.remove();
+
+    // ۱. مرورگرهای دارای پنجره انتخاب پوشه و نام فایل (Chrome Desktop / برخی دستگاه‌ها)
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: defaultName,
+          types: [{ description: 'PDF Document', accept: { 'application/pdf': ['.pdf'] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        showToast('فایل PDF در مسیر انتخاب‌شده ذخیره شد.');
+        return;
+      } catch (pickerErr) {
+        if (pickerErr?.name === 'AbortError') return;
+      }
+    }
+
+    // ۲. برنامه اندروید (Capacitor): باز کردن منوی سیستم دستگاه برای انتخاب محل ذخیره و نام فایل
+    const capPlugins = window.Capacitor?.Plugins || {};
+    if (capPlugins.Filesystem && capPlugins.Share) {
+      const base64Data = await blobToBase64(blob);
+      const written = await capPlugins.Filesystem.writeFile({
+        path: defaultName,
+        data: base64Data,
+        directory: 'CACHE',
+      });
+      await capPlugins.Share.share({
+        title: defaultName,
+        text: 'ذخیره یا ارسال فایل PDF',
+        url: written.uri,
+        dialogTitle: 'انتخاب محل ذخیره یا ارسال PDF',
+      });
+      showToast('منوی ذخیره فایل باز شد.');
+      return;
+    }
+
+    // ۳. اشتراک‌گذاری فایل در مرورگر موبایل (انتخاب ذخیره در فایل‌ها / پوشه دستگاه)
+    const pdfFile = new File([blob], defaultName, { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+      try {
+        await navigator.share({ files: [pdfFile], title: defaultName });
+        showToast('منوی ذخیره فایل باز شد.');
+        return;
+      } catch (shareErr) {
+        if (shareErr?.name === 'AbortError') return;
+      }
+    }
+
+    // ۴. دانلود مستقیم PDF در مرورگر
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = defaultName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showToast('فایل PDF دانلود شد.');
   } catch (e) {
     setStatus('', 0);
-    showToast('خطا در ساخت PDF');
-  } finally {
     wrapper.remove();
+    showToast('خطا در ساخت PDF: ' + (e?.message || 'نامشخص'));
   }
 }
 
@@ -947,10 +993,13 @@ function render() {
                     const projChats = nonEmptyChats.filter(c => c.projectId === p.id && !c.archived);
                     return `
                       <div class="rounded-lg border ${isOpen ? 'border-indigo-500/50 bg-indigo-500/5' : 'border-transparent'}">
-                        <button data-proj-id="${p.id}" class="proj-filter-btn w-full text-right px-2.5 py-2 rounded-lg text-xs flex items-center justify-between ${isOpen ? 'text-indigo-500 dark:text-indigo-400 font-bold' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">
-                          <span class="truncate">📁 ${String(p.name).replace(/</g, '&lt;')}</span>
-                          <span class="text-[10px] opacity-70">${projChats.length} ${isOpen ? '▴' : '▾'}</span>
-                        </button>
+                        <div class="flex items-center gap-1">
+                          <button data-proj-id="${p.id}" class="proj-filter-btn flex-1 min-w-0 text-right px-2.5 py-2 rounded-lg text-xs flex items-center justify-between ${isOpen ? 'text-indigo-500 dark:text-indigo-400 font-bold' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">
+                            <span class="truncate">📁 ${String(p.name).replace(/</g, '&lt;')}</span>
+                            <span class="text-[10px] opacity-70 shrink-0">${projChats.length} ${isOpen ? '▴' : '▾'}</span>
+                          </button>
+                          <button data-del-proj-id="${p.id}" class="del-proj-btn px-2 py-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 text-xs shrink-0" title="حذف پروژه">🗑</button>
+                        </div>
                         ${isOpen ? `
                           <div class="px-2 pb-2 space-y-1.5">
                             <button data-new-proj-id="${p.id}" class="new-chat-in-proj-btn w-full py-1.5 px-2 rounded-lg bg-indigo-600 text-white text-[11px] font-medium">+ گفتگوی جدید</button>
@@ -996,6 +1045,24 @@ function render() {
                 <div class="truncate"><span class="font-mono text-indigo-500 dark:text-indigo-400">${l.model}</span><div class="text-[10px] text-slate-400">${l.date} • ${l.time}</div></div>
                 <div class="font-mono text-[10px] ltr shrink-0">In: ${l.in} | Out: ${l.out}</div>
               </div>`).join('')}
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Confirm Delete Project -->
+    <div id="modalConfirmDeleteProj" class="modal-overlay fixed inset-0 z-[10001] bg-black/60 ${pendingDeleteProjectId ? 'flex' : 'hidden'} items-center justify-center p-4">
+      <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+        <div class="flex justify-between items-center">
+          <h3 class="font-bold text-sm text-rose-500">حذف پروژه</h3>
+          <button id="btnCancelDeleteProj" class="text-slate-400 hover:text-slate-600">✕</button>
+        </div>
+        <p class="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+          آیا از حذف پروژه «<strong>${String(state.projects.find(x => x.id === pendingDeleteProjectId)?.name || '').replace(/</g, '&lt;')}</strong>» مطمئن هستید؟
+          <br/><span class="text-[11px] text-slate-400">گفتگوهای این پروژه حذف نمی‌شوند و به بخش «همه گفتگوها» منتقل می‌گردند.</span>
+        </p>
+        <div class="flex gap-2 justify-end">
+          <button id="btnCancelDeleteProj2" class="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium">انصراف</button>
+          <button id="btnConfirmDeleteProj" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold">بله، حذف شود</button>
         </div>
       </div>
     </div>
@@ -1100,6 +1167,7 @@ function render() {
     overlay.onclick = (e) => {
       if (e.target === overlay) {
         openChatMenuId = '';
+        if (overlay.id === 'modalConfirmDeleteProj') pendingDeleteProjectId = '';
         closeModal(overlay.id);
       }
     };
@@ -1181,6 +1249,39 @@ function render() {
   document.querySelectorAll('.new-chat-in-proj-btn').forEach(btn => {
     btn.onclick = () => startNewChat(btn.dataset.newProjId || '');
   });
+  document.querySelectorAll('.del-proj-btn').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      pendingDeleteProjectId = btn.dataset.delProjId || '';
+      render();
+      openModal('modalSettings');
+    };
+  });
+  const cancelDelProj = () => {
+    pendingDeleteProjectId = '';
+    render();
+    openModal('modalSettings');
+  };
+  const btnCancel1 = document.getElementById('btnCancelDeleteProj');
+  const btnCancel2 = document.getElementById('btnCancelDeleteProj2');
+  if (btnCancel1) btnCancel1.onclick = cancelDelProj;
+  if (btnCancel2) btnCancel2.onclick = cancelDelProj;
+  const btnConfirmDel = document.getElementById('btnConfirmDeleteProj');
+  if (btnConfirmDel) {
+    btnConfirmDel.onclick = () => {
+      if (!pendingDeleteProjectId) return;
+      state.projects = state.projects.filter(p => p.id !== pendingDeleteProjectId);
+      state.chats.forEach(c => {
+        if (c.projectId === pendingDeleteProjectId) c.projectId = '';
+      });
+      if (activeProjectFilter === pendingDeleteProjectId) activeProjectFilter = '';
+      pendingDeleteProjectId = '';
+      saveState();
+      showToast('پروژه حذف شد و گفتگوها به بخش اصلی منتقل شدند.');
+      render();
+      openModal('modalSettings');
+    };
+  }
 
   document.getElementById('btnToggleArchiveView').onclick = () => {
     showArchivedChats = !showArchivedChats;
