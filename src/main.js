@@ -80,6 +80,25 @@ function setStatus(msg, autoClearMs = 0) {
   }
 }
 
+async function extractPdfText(file) {
+  try {
+    if (!window.pdfjsLib) return '';
+    const buf = await file.arrayBuffer();
+    const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+    const maxPages = Math.min(pdf.numPages, 25);
+    let out = '';
+    for (let i = 1; i <= maxPages; i++) {
+      const page = await pdf.getPage(i);
+      const tc = await page.getTextContent();
+      const pageText = tc.items.map(it => it.str).join(' ').trim();
+      if (pageText) out += `\n--- صفحه ${i} ---\n${pageText}`;
+    }
+    return out.trim().slice(0, 20000);
+  } catch (e) {
+    return '';
+  }
+}
+
 async function sendTelegramMessage(text, replyMarkup = null) {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return false;
   try {
@@ -313,6 +332,7 @@ let showProjectsSection = false;
 let activeProjectFilter = '';
 let showArchivedChats = false;
 let openChatMenuId = '';
+let showAttachToProjPicker = false;
 
 function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} }
 
@@ -406,7 +426,7 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
     mediaHtml += `<div class="mt-2 flex flex-wrap gap-1.5">${attachments.map(a =>
       a.type === 'image'
         ? `<img src="${a.dataUrl}" class="w-20 h-20 object-cover rounded-lg border border-white/20" />`
-        : `<span class="px-2 py-1 rounded-lg bg-black/20 text-[10px]">📎 ${String(a.name).replace(/</g, '&lt;')}</span>`
+        : `<span class="px-2 py-1 rounded-lg bg-black/20 text-[10px]">${a.type === 'pdf' ? '📕' : '📎'} ${String(a.name).replace(/</g, '&lt;')}</span>`
     ).join('')}</div>`;
   }
   if (Array.isArray(images)) {
@@ -493,7 +513,6 @@ function render() {
     return (!logStartDate || d >= logStartDate) && (!logEndDate || d <= logEndDate);
   });
 
-  // فقط گفتگوهایی که پیام دارند در «گفتگوهای قبل» نمایش داده می‌شوند
   const nonEmptyChats = state.chats.filter(c => Array.isArray(c.messages) && c.messages.length > 0);
   const visibleChats = nonEmptyChats.filter(c => {
     const matchSearch = !chatSearchQuery || String(c.title || '').toLowerCase().includes(chatSearchQuery.toLowerCase());
@@ -503,6 +522,7 @@ function render() {
   });
   const pinnedChats = visibleChats.filter(c => c.pinned);
   const regularChats = visibleChats.filter(c => !c.pinned);
+  const chatsOutsideProject = nonEmptyChats.filter(c => activeProjectFilter && c.projectId !== activeProjectFilter && !c.archived);
 
   const reqPlanObj = PLANS[selectedReqPlan] || PLANS.plus;
   const minUsd = reqPlanObj.minUsd || 1;
@@ -511,11 +531,12 @@ function render() {
 
   const searchLabel = state.webSearchMode === 'auto' ? 'هوشمند' : (state.webSearchMode === 'on' ? 'روشن' : 'خاموش');
   const activeProjObj = state.projects.find(p => p.id === activeProjectFilter);
+  const chatProjObj = state.projects.find(p => p.id === chat?.projectId);
 
   document.getElementById('app').innerHTML = `
     <div id="sidebarBackdrop" class="fixed inset-0 z-30 bg-black/50 hidden md:hidden"></div>
 
-    <!-- منوی سه خط: ارتقا طرح -> میزان باقی مانده اعتبار (با دلار) -> لاگ مصرف -> حالت صفحه نمایش -->
+    <!-- منوی سه خط -->
     <aside id="sidebar" class="fixed md:static inset-y-0 right-0 z-40 w-72 bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 flex flex-col transform translate-x-full md:translate-x-0 transition-transform">
       <div class="p-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
         <div class="flex items-center gap-2.5">
@@ -554,15 +575,16 @@ function render() {
       <header class="h-14 border-b border-slate-200 dark:border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button id="btnOpenSidebar" class="md:hidden p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm">☰</button>
-          <button id="btnOpenModels" class="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-mono max-w-[170px] sm:max-w-[230px] truncate">
+          <button id="btnOpenModels" class="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-mono max-w-[155px] sm:max-w-[230px] truncate">
             <span class="truncate">${state.selectedModel}</span>
             <span class="text-[10px] text-slate-400">▾</span>
           </button>
+          ${chatProjObj ? `<span class="hidden sm:inline text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-400 truncate max-w-[100px]">📁 ${String(chatProjObj.name).replace(/</g, '&lt;')}</span>` : ''}
         </div>
         <div class="flex items-center gap-1.5">
           <button id="btnHeaderNewChat" class="px-2.5 py-1.5 rounded-xl bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-500 dark:text-indigo-400 text-xs font-medium" title="گفتگوی جدید">+ جدید</button>
-          <button id="btnExportPdf" class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium" title="خروجی PDF">📄 PDF</button>
-          <button id="btnOpenSettingsHeader" class="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm" title="تنظیمات و گفتگوها">⚙️</button>
+          <button id="btnExportPdf" class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium" title="خروجی PDF از گفتگوی فعلی">📄 PDF</button>
+          <button id="btnOpenSettingsHeader" class="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm" title="گفتگوها و پروژه‌ها">⚙️</button>
         </div>
       </header>
 
@@ -573,7 +595,7 @@ function render() {
           <div class="text-center pt-14 space-y-3 max-w-md mx-auto">
             <div class="w-12 h-12 mx-auto rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white text-xl font-bold shadow-lg">E</div>
             <h2 class="text-xl font-bold">EADchat آماده پاسخگویی است</h2>
-            <p class="text-xs text-slate-400">مدل فعال: <span class="font-mono text-indigo-500 dark:text-indigo-400">${state.selectedModel}</span></p>
+            <p class="text-xs text-slate-400">مدل فعال: <span class="font-mono text-indigo-500 dark:text-indigo-400">${state.selectedModel}</span>${chatProjObj ? ` • پروژه: <span class="text-indigo-400">📁 ${String(chatProjObj.name).replace(/</g, '&lt;')}</span>` : ''}</p>
             ${!state.isActivated ? `<button id="btnBannerActivate" class="mt-2 px-4 py-2 rounded-xl bg-amber-600/20 border border-amber-500/40 text-amber-500 dark:text-amber-400 text-xs hover:bg-amber-600/30">🔓 ارتقا طرح و باز کردن تمام مدل‌ها</button>` : ''}
           </div>` :
           chat.messages.map((m, idx) => m.role === 'user'
@@ -593,7 +615,7 @@ function render() {
           <div class="flex flex-wrap gap-2">
             ${pendingAttachments.map((att, i) => `
               <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-[11px]">
-                ${att.type === 'image' ? `<img src="${att.dataUrl}" class="w-5 h-5 rounded object-cover" />` : '<span>📄</span>'}
+                ${att.type === 'image' ? `<img src="${att.dataUrl}" class="w-5 h-5 rounded object-cover" />` : `<span>${att.type === 'pdf' ? '📕' : '📄'}</span>`}
                 <span class="max-w-[120px] truncate">${String(att.name).replace(/</g, '&lt;')}</span>
                 <button data-rm-att="${i}" class="rm-att-btn text-rose-400 hover:text-rose-300 font-bold">✕</button>
               </div>`).join('')}
@@ -604,8 +626,8 @@ function render() {
           </button>
         </div>
         <div class="flex gap-2 items-end">
-          <input id="fileInput" type="file" accept="image/*,.txt,.md,.json,.csv,.py,.js,.html,.css,.c,.cpp,.java" multiple class="hidden" />
-          <button id="btnAttach" class="p-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-sm" title="پیوست تصویر یا فایل">📎</button>
+          <input id="fileInput" type="file" accept="image/*,.pdf,application/pdf,.txt,.md,.json,.csv,.py,.js,.html,.css,.c,.cpp,.java" multiple class="hidden" />
+          <button id="btnAttach" class="p-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-sm" title="پیوست تصویر، PDF یا فایل متنی">📎</button>
           <textarea id="chatInput" rows="1" placeholder="پیام خود را بنویسید..." class="flex-1 bg-white dark:bg-[#141b29] border border-slate-300 dark:border-slate-700 rounded-2xl px-3 py-2.5 text-sm resize-none focus:outline-none"></textarea>
           <button id="btnSend" class="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">${isSending ? '...' : 'ارسال'}</button>
         </div>
@@ -633,7 +655,7 @@ function render() {
       </div>
     </div>
 
-    <!-- Modal: Telegram Activation با نمایش هزینه هر طرح (حداقل ۱، ۲، ۴ دلار) و امکان افزایش مبلغ -->
+    <!-- Modal: Telegram Activation -->
     <div id="modalAct" class="modal-overlay fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
       <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4">
         <div class="flex justify-between items-center"><h3 class="font-bold text-sm">فعال‌سازی و ارتقای طرح</h3><button id="btnCloseAct">✕</button></div>
@@ -679,7 +701,7 @@ function render() {
 
           <button id="btnSettingsNewChat" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">
             <span>✏️</span>
-            <span>گفتگوی جدید</span>
+            <span>${activeProjObj ? `گفتگوی جدید در «${String(activeProjObj.name).replace(/</g, '&lt;')}»` : 'گفتگوی جدید'}</span>
           </button>
 
           <button id="btnSettingsProjects" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 text-sm font-medium">
@@ -696,14 +718,31 @@ function render() {
               <div class="space-y-1 max-h-32 overflow-y-auto scrollbar-thin">
                 <button data-proj-id="" class="proj-filter-btn w-full text-right px-2.5 py-1.5 rounded-lg text-xs ${!activeProjectFilter ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">همه گفتگوها</button>
                 ${state.projects.map(p => `
-                  <button data-proj-id="${p.id}" class="proj-filter-btn w-full text-right px-2.5 py-1.5 rounded-lg text-xs truncate ${activeProjectFilter === p.id ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">📁 ${String(p.name).replace(/</g, '&lt;')}</button>
+                  <button data-proj-id="${p.id}" class="proj-filter-btn w-full text-right px-2.5 py-1.5 rounded-lg text-xs truncate flex items-center justify-between ${activeProjectFilter === p.id ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">
+                    <span class="truncate">📁 ${String(p.name).replace(/</g, '&lt;')}</span>
+                    <span class="text-[10px] opacity-60">${nonEmptyChats.filter(c => c.projectId === p.id && !c.archived).length}</span>
+                  </button>
                 `).join('')}
               </div>
             </div>` : ''}
+
+          ${activeProjObj ? `
+            <div class="flex items-center justify-between gap-2 pt-1">
+              <button id="btnToggleAddExistingToProj" class="flex-1 py-1.5 px-2.5 rounded-lg bg-indigo-500/10 text-indigo-400 text-[11px] font-medium hover:bg-indigo-500/20">+ افزودن گفتگوی قبلی به پروژه</button>
+              <button id="btnExitProject" class="py-1.5 px-2.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-[11px]">همه</button>
+            </div>
+            ${showAttachToProjPicker ? `
+              <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 max-h-32 overflow-y-auto space-y-1 scrollbar-thin">
+                ${chatsOutsideProject.length === 0 ? '<div class="text-[11px] text-slate-400 text-center py-2">گفتگوی دیگری برای افزودن نیست</div>' :
+                  chatsOutsideProject.map(c => `
+                    <button data-assign-cid="${c.id}" class="assign-proj-btn w-full text-right px-2 py-1.5 rounded-lg text-[11px] hover:bg-indigo-500/15 truncate">+ ${String(c.title).replace(/</g, '&lt;')}</button>
+                  `).join('')}
+              </div>` : ''}
+          ` : ''}
         </div>
 
         <div class="px-4 pt-3 pb-1 flex items-center justify-between text-[11px] font-medium text-slate-400">
-          <span>${showArchivedChats ? 'آرشیو گفتگوها' : 'گفتگوهای قبل'}</span>
+          <span>${showArchivedChats ? 'آرشیو گفتگوها' : (activeProjObj ? `گفتگوهای پروژه ${String(activeProjObj.name).replace(/</g, '&lt;')}` : 'گفتگوهای قبل')}</span>
           <button id="btnToggleArchiveView" class="text-[10px] text-indigo-500 dark:text-indigo-400 hover:underline">${showArchivedChats ? 'بازگشت به گفتگوها' : '📦 آرشیو'}</button>
         </div>
 
@@ -843,27 +882,29 @@ function render() {
     };
   });
 
-  const startNewChat = () => {
+  const startNewChat = (forceProject = '') => {
     closeSidebar();
     closeModal('modalSettings');
+    const targetProj = forceProject || activeProjectFilter || '';
     if (chat && chat.messages.length === 0) {
-      if (activeProjectFilter) chat.projectId = activeProjectFilter;
+      chat.projectId = targetProj;
+      saveState(); render();
       document.getElementById('chatInput').focus();
       return;
     }
     const existingEmpty = state.chats.find(c => c.messages.length === 0);
     if (existingEmpty) {
-      if (activeProjectFilter) existingEmpty.projectId = activeProjectFilter;
+      existingEmpty.projectId = targetProj;
       state.activeChatId = existingEmpty.id;
     } else {
-      const nc = { id: 'c_' + Date.now(), title: 'گفتگوی جدید', messages: [], projectId: activeProjectFilter || '', pinned: false, archived: false };
+      const nc = { id: 'c_' + Date.now(), title: 'گفتگوی جدید', messages: [], projectId: targetProj, pinned: false, archived: false };
       state.chats.unshift(nc); state.activeChatId = nc.id;
     }
     saveState(); render();
   };
 
-  document.getElementById('btnHeaderNewChat').onclick = startNewChat;
-  document.getElementById('btnSettingsNewChat').onclick = startNewChat;
+  document.getElementById('btnHeaderNewChat').onclick = () => startNewChat('');
+  document.getElementById('btnSettingsNewChat').onclick = () => startNewChat(activeProjectFilter);
   document.getElementById('btnExportPdf').onclick = () => exportChatAsPdf(chat);
 
   document.getElementById('btnSettingsProjects').onclick = () => {
@@ -880,13 +921,41 @@ function render() {
       const pid = 'p_' + Date.now();
       state.projects.unshift({ id: pid, name });
       activeProjectFilter = pid;
+      showProjectsSection = false;
       saveState(); render(); openModal('modalSettings');
     };
   }
   document.querySelectorAll('.proj-filter-btn').forEach(btn => {
     btn.onclick = () => {
       activeProjectFilter = btn.dataset.projId || '';
+      showAttachToProjPicker = false;
       render(); openModal('modalSettings');
+    };
+  });
+
+  const btnExitProj = document.getElementById('btnExitProject');
+  if (btnExitProj) {
+    btnExitProj.onclick = () => {
+      activeProjectFilter = '';
+      showAttachToProjPicker = false;
+      render(); openModal('modalSettings');
+    };
+  }
+  const btnToggleAssign = document.getElementById('btnToggleAddExistingToProj');
+  if (btnToggleAssign) {
+    btnToggleAssign.onclick = () => {
+      showAttachToProjPicker = !showAttachToProjPicker;
+      render(); openModal('modalSettings');
+    };
+  }
+  document.querySelectorAll('.assign-proj-btn').forEach(btn => {
+    btn.onclick = () => {
+      const target = state.chats.find(c => c.id === btn.dataset.assignCid);
+      if (target && activeProjectFilter) {
+        target.projectId = activeProjectFilter;
+        showToast('گفتگو به پروژه اضافه شد');
+        saveState(); render(); openModal('modalSettings');
+      }
     };
   });
 
@@ -1052,11 +1121,21 @@ function render() {
       if (file.type.startsWith('image/')) {
         const dataUrl = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(file); });
         pendingAttachments.push({ name: file.name, type: 'image', dataUrl });
+      } else if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+        setStatus('📕 در حال خواندن فایل PDF...');
+        const pdfText = await extractPdfText(file);
+        setStatus('', 0);
+        if (pdfText) {
+          pendingAttachments.push({ name: file.name, type: 'pdf', textContent: pdfText });
+        } else {
+          showToast('متن قابل استخراج در PDF یافت نشد');
+        }
       } else {
         const textContent = await file.text();
         pendingAttachments.push({ name: file.name, type: 'text', textContent: textContent.slice(0, 15000) });
       }
     }
+    e.target.value = '';
     render();
   };
   document.querySelectorAll('.rm-att-btn').forEach(btn => {
@@ -1113,7 +1192,9 @@ function render() {
         const parts = [];
         let combinedText = m.content || '';
         m.attachments.forEach((a) => {
-          if (a.type === 'text') combinedText += `\n\n[فایل پیوست: ${a.name}]\n${a.textContent}`;
+          if (a.type === 'text' || a.type === 'pdf') {
+            combinedText += `\n\n[فایل پیوست (${a.type === 'pdf' ? 'PDF' : 'متنی'}): ${a.name}]\n${a.textContent}`;
+          }
         });
         if (combinedText.trim()) parts.push({ type: 'text', text: combinedText.trim() });
         m.attachments.forEach((a) => {
