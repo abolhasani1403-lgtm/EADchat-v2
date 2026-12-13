@@ -1,12 +1,25 @@
 import { Device } from '@capacitor/device';
 import {
-  PLANS, PLAN_ORDER, DEFAULT_MODEL,
+  PLANS, PLAN_ORDER, DEFAULT_MODEL, MAX_BASE_REQUESTS, MODEL_TAGS,
   ADMIN_SECRET, ENCRYPTED_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
   estimateBilledCostUsd,
 } from './config/plans.js';
 
 const STORAGE_KEY = 'eadchat_app_state_v6';
 const LEGACY_STORAGE_KEY = 'eadchat_app_state_v5';
+const BASE_COUNT_KEY = 'eadchat_base_req_count_v1';
+
+function getPersistedBaseCount() {
+  try {
+    return Math.max(0, parseInt(localStorage.getItem(BASE_COUNT_KEY) || '0', 10) || 0);
+  } catch (e) { return 0; }
+}
+
+function setPersistedBaseCount(val) {
+  try {
+    localStorage.setItem(BASE_COUNT_KEY, String(val));
+  } catch (e) {}
+}
 
 function getApiKey() {
   if (!Array.isArray(ENCRYPTED_KEY) || ENCRYPTED_KEY.length === 0) return '';
@@ -26,10 +39,16 @@ function getModelsForPlan(planKey) {
 
 function getAllModelsWithTiers() {
   const list = [];
+  const seen = new Set();
   PLAN_ORDER.forEach((pk) => {
     const p = PLANS[pk];
     if (!p) return;
-    (p.models || []).forEach((m) => list.push({ model: m, planKey: pk, planName: p.name }));
+    (p.models || []).forEach((m) => {
+      if (!seen.has(m)) {
+        seen.add(m);
+        list.push({ model: m, planKey: pk, planName: p.name, tag: MODEL_TAGS[m] || '' });
+      }
+    });
   });
   return list;
 }
@@ -66,16 +85,19 @@ let statusTimer = null;
 function setStatus(msg, autoClearMs = 0) {
   statusText = msg || '';
   const el = document.getElementById('eadStatusBar');
-  if (el) {
-    el.textContent = statusText;
-    el.classList.toggle('hidden', !statusText);
+  const txtEl = document.getElementById('eadStatusText');
+  if (el && txtEl) {
+    txtEl.textContent = statusText;
+    el.classList.toggle('hidden', !statusText && !isSending);
   }
   clearTimeout(statusTimer);
   if (statusText && autoClearMs > 0) {
     statusTimer = setTimeout(() => {
       statusText = '';
       const bar = document.getElementById('eadStatusBar');
-      if (bar) { bar.textContent = ''; bar.classList.add('hidden'); }
+      const tEl = document.getElementById('eadStatusText');
+      if (tEl) tEl.textContent = '';
+      if (bar && !isSending) bar.classList.add('hidden');
     }, autoClearMs);
   }
 }
@@ -150,7 +172,7 @@ async function pollTelegramUpdates() {
         const fromChatId = String(cb.message?.chat?.id || cb.from?.id || '');
         const cbData = String(cb.data || '');
         if (fromChatId === String(TELEGRAM_CHAT_ID) && cbData.startsWith('ACT:')) {
-          const [, targetDev, planKey, cycle, amtStr] = cbData.split(':');
+          const [, targetDev, planKey, amtStr] = cbData.split(':');
           if (targetDev === deviceId && PLANS[planKey]) {
             state.handledUpdateIds.push(uid);
             if (state.handledUpdateIds.length > 60) state.handledUpdateIds.shift();
@@ -161,7 +183,6 @@ async function pollTelegramUpdates() {
 
             state.isActivated = true;
             state.activePlan = planKey;
-            state.planCycle = cycle === 'monthly' ? 'monthly' : 'weekly';
             state.creditTotalUsd = finalUsd;
             state.creditRemainingUsd = finalUsd;
             state.pendingActivation = false;
@@ -170,7 +191,7 @@ async function pollTelegramUpdates() {
 
             await answerCallbackQuery(cb.id, `طرح ${PLANS[planKey].name} ($${finalUsd.toFixed(2)}) فعال شد`);
             await sendTelegramMessage(
-              `✅ اشتراک روی دستگاه فعال شد\nID: ${deviceId}\nطرح: ${PLANS[planKey].name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})\nاعتبار: $${finalUsd.toFixed(2)}`
+              `✅ اشتراک روی دستگاه فعال شد\nID: ${deviceId}\nطرح: ${PLANS[planKey].name}\nاعتبار: $${finalUsd.toFixed(2)}`
             );
             showToast(`طرح ${PLANS[planKey].name} با اعتبار $${finalUsd.toFixed(2)} فعال شد!`);
             const modalAct = document.getElementById('modalAct');
@@ -197,7 +218,7 @@ async function pollTelegramUpdates() {
         const pct = getUsageStats();
         const recent = state.tokenLogs.slice(0, 5).map(l => `- ${l.model}: In ${l.in} / Out ${l.out}`).join('\n') || 'ندارد';
         await sendTelegramMessage(
-          `📊 گزارش مصرف\nID: ${deviceId}\nطرح: ${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})\nباقی‌مانده: ${pct.totalRemainingPct.toFixed(1)}% ($${pct.remUsd.toFixed(3)})\nتوکن کل: In ${state.totalInputTokens} | Out ${state.totalOutputTokens}\n\nآخرین درخواست‌ها:\n${recent}`
+          `📊 گزارش مصرف\nID: ${deviceId}\nطرح: ${plan.name}\nباقی‌مانده: ${pct.totalRemainingPct.toFixed(1)}% ($${pct.remUsd.toFixed(3)})\nتوکن کل: In ${state.totalInputTokens} | Out ${state.totalOutputTokens}\n\nآخرین درخواست‌ها:\n${recent}`
         );
       }
     }
@@ -224,10 +245,11 @@ function shouldAutoWebSearch(prompt) {
   return triggers.some(t => q.includes(t));
 }
 
-async function fetchLiveWebSearch(query) {
+async function fetchLiveWebSearch(query, parentSignal = null) {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
+    if (parentSignal) parentSignal.addEventListener('abort', () => controller.abort(), { once: true });
     const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
     const r = await fetch(url, {
       method: 'GET',
@@ -271,6 +293,7 @@ function todayStr(offsetDays = 0) {
 }
 
 function loadState() {
+  const persistedBase = getPersistedBaseCount();
   try {
     const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
@@ -280,6 +303,8 @@ function loadState() {
       if (typeof parsed.isActivated !== 'boolean') {
         parsed.isActivated = parsed.activePlan !== 'base';
       }
+      parsed.baseRequestsUsed = Math.max(persistedBase, parsed.baseRequestsUsed || 0);
+      setPersistedBaseCount(parsed.baseRequestsUsed);
       if (!Array.isArray(parsed.projects)) parsed.projects = [];
       parsed.chats = (parsed.chats || []).filter(c => Array.isArray(c.messages) && c.messages.length > 0);
       const nc = { id: 'c_' + Date.now(), title: 'گفتگوی جدید', messages: [], projectId: '', pinned: false, archived: false };
@@ -292,8 +317,8 @@ function loadState() {
   return {
     theme: 'dark',
     activePlan: 'base',
-    planCycle: 'weekly',
     isActivated: false,
+    baseRequestsUsed: persistedBase,
     pendingActivation: false,
     creditTotalUsd: PLANS.base.creditUsd,
     creditRemainingUsd: PLANS.base.creditUsd,
@@ -320,12 +345,12 @@ if (!state.webSearchMode) state.webSearchMode = 'auto';
 
 let deviceId = '';
 let isSending = false;
+let currentAbortController = null;
 let chartCounter = 0;
 let logStartDate = todayStr(-1);
 let logEndDate = todayStr(0);
 let pendingAttachments = [];
 let selectedReqPlan = 'plus';
-let selectedReqCycle = 'weekly';
 let selectedReqAmount = PLANS.plus.minUsd;
 let chatSearchQuery = '';
 let showProjectsSection = false;
@@ -334,7 +359,10 @@ let showArchivedChats = false;
 let openChatMenuId = '';
 let showAttachToProjPicker = false;
 
-function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} }
+function saveState() {
+  setPersistedBaseCount(state.baseRequestsUsed || 0);
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+}
 
 function getUsageStats() {
   const totalUsd = Math.max(0.01, state.creditTotalUsd || PLANS[state.activePlan]?.creditUsd || 0.2);
@@ -346,7 +374,6 @@ function getUsageStats() {
 function checkPlanState() {
   if (state.activePlan !== 'base' && (state.creditRemainingUsd ?? 0) <= 0) {
     state.activePlan = 'base';
-    state.planCycle = 'weekly';
     state.isActivated = false;
     state.creditTotalUsd = PLANS.base.creditUsd;
     state.creditRemainingUsd = 0;
@@ -472,13 +499,13 @@ function renderChatRowHtml(c, activeId) {
   const menuOpen = openChatMenuId === c.id;
   return `
     <div class="relative flex items-center gap-1">
-      <div data-cid="${c.id}" class="chat-item flex-1 px-3 py-2.5 rounded-xl text-xs cursor-pointer truncate flex items-center gap-1.5 ${c.id === activeId ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}">
+      <div data-cid="${c.id}" class="chat-item flex-1 px-3 py-2 rounded-xl text-xs cursor-pointer truncate flex items-center gap-1.5 ${c.id === activeId ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}">
         ${c.pinned ? '<span class="text-[10px]">📌</span>' : ''}
         <span class="truncate">${String(c.title).replace(/</g, '&lt;')}</span>
       </div>
-      <button data-menu-cid="${c.id}" class="chat-menu-btn px-2 py-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800 font-bold text-sm" title="گزینه‌ها">⋯</button>
+      <button data-menu-cid="${c.id}" class="chat-menu-btn px-2 py-1 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800 font-bold text-sm" title="گزینه‌ها">⋯</button>
       ${menuOpen ? `
-        <div class="chat-action-menu absolute left-8 top-9 z-50 w-44 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl py-1 text-xs">
+        <div class="chat-action-menu absolute left-8 top-8 z-50 w-44 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl py-1 text-xs">
           <button data-act-type="pin" data-act-cid="${c.id}" class="chat-act-btn w-full text-right px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2">
             <span>📌</span><span>${c.pinned ? 'برداشتن پین' : 'پین کردن'}</span>
           </button>
@@ -498,6 +525,52 @@ function renderChatRowHtml(c, activeId) {
     </div>`;
 }
 
+function friendlyErrorMessage(err) {
+  const raw = String(err?.message || err || '');
+  const low = raw.toLowerCase();
+  if (raw.includes('<!DOCTYPE') || raw.includes('<html') || low.includes('504') || low.includes('502') || low.includes('503')) {
+    return 'سرور موقتاً شلوغ است یا زمان پاسخ‌گویی به پایان رسید. لطفاً چند ثانیه بعد دوباره تلاش کنید.';
+  }
+  if (low.includes('unable to resolve host') || low.includes('failed to fetch') || low.includes('networkerror') || low.includes('err_name_not_resolved')) {
+    return 'خطا در اتصال اینترنت یا DNS گوشی (عدم دسترسی به api.gapgpt.app). اینترنت خود را بررسی کنید و دوباره بزنید.';
+  }
+  return 'خطا: ' + raw;
+}
+
+async function fetchWithTimeoutAndRetry(url, options, parentSignal) {
+  const attempt = async () => {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 55000);
+    const onParentAbort = () => ctrl.abort();
+    if (parentSignal) parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    try {
+      const res = await fetch(url, { ...options, signal: ctrl.signal });
+      clearTimeout(tid);
+      return res;
+    } catch (e) {
+      clearTimeout(tid);
+      throw e;
+    } finally {
+      if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  };
+
+  let res;
+  try {
+    res = await attempt();
+    if ([502, 503, 504].includes(res.status) && !parentSignal?.aborted) {
+      await new Promise(r => setTimeout(r, 1500));
+      if (!parentSignal?.aborted) res = await attempt();
+    }
+    return res;
+  } catch (e) {
+    if (parentSignal?.aborted) throw e;
+    await new Promise(r => setTimeout(r, 1500));
+    if (parentSignal?.aborted) throw e;
+    return await attempt();
+  }
+}
+
 function render() {
   checkPlanState();
   document.documentElement.classList.toggle('dark', state.theme === 'dark');
@@ -507,22 +580,23 @@ function render() {
   const stats = getUsageStats();
   const chat = state.chats.find(c => c.id === state.activeChatId) || state.chats[0];
   const pendingCharts = [];
+  const baseRem = Math.max(0, MAX_BASE_REQUESTS - (state.baseRequestsUsed || 0));
 
   const filteredLogs = state.tokenLogs.filter(l => {
     const d = l.date || todayStr(0);
     return (!logStartDate || d >= logStartDate) && (!logEndDate || d <= logEndDate);
   });
 
+  // گفتگوهای ثبت‌شده (دارای پیام)
   const nonEmptyChats = state.chats.filter(c => Array.isArray(c.messages) && c.messages.length > 0);
-  const visibleChats = nonEmptyChats.filter(c => {
+  // در قسمت «همه گفتگوها»، گفتگوهای متعلق به پروژه‌ها نمایش داده نمی‌شوند!
+  const generalChats = nonEmptyChats.filter(c => {
     const matchSearch = !chatSearchQuery || String(c.title || '').toLowerCase().includes(chatSearchQuery.toLowerCase());
-    const matchProj = !activeProjectFilter || c.projectId === activeProjectFilter;
     const matchArchive = showArchivedChats ? Boolean(c.archived) : !c.archived;
-    return matchSearch && matchProj && matchArchive;
+    return !c.projectId && matchSearch && matchArchive;
   });
-  const pinnedChats = visibleChats.filter(c => c.pinned);
-  const regularChats = visibleChats.filter(c => !c.pinned);
-  const chatsOutsideProject = nonEmptyChats.filter(c => activeProjectFilter && c.projectId !== activeProjectFilter && !c.archived);
+  const pinnedGeneral = generalChats.filter(c => c.pinned);
+  const regularGeneral = generalChats.filter(c => !c.pinned);
 
   const reqPlanObj = PLANS[selectedReqPlan] || PLANS.plus;
   const minUsd = reqPlanObj.minUsd || 1;
@@ -530,13 +604,12 @@ function render() {
   const amountValid = !Number.isNaN(Number(selectedReqAmount)) && Number(selectedReqAmount) >= minUsd;
 
   const searchLabel = state.webSearchMode === 'auto' ? 'هوشمند' : (state.webSearchMode === 'on' ? 'روشن' : 'خاموش');
-  const activeProjObj = state.projects.find(p => p.id === activeProjectFilter);
   const chatProjObj = state.projects.find(p => p.id === chat?.projectId);
 
   document.getElementById('app').innerHTML = `
     <div id="sidebarBackdrop" class="fixed inset-0 z-30 bg-black/50 hidden md:hidden"></div>
 
-    <!-- منوی سه خط -->
+    <!-- منوی سه خط: بدون هفتگی/ماهانه -->
     <aside id="sidebar" class="fixed md:static inset-y-0 right-0 z-40 w-72 bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 flex flex-col transform translate-x-full md:translate-x-0 transition-transform">
       <div class="p-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
         <div class="flex items-center gap-2.5">
@@ -551,12 +624,12 @@ function render() {
 
         <div class="p-3 rounded-xl bg-slate-100 dark:bg-slate-900 space-y-2 border border-slate-200 dark:border-slate-800">
           <div class="flex justify-between items-center gap-1">
-            <span class="font-bold text-indigo-500 dark:text-indigo-400 truncate">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span>
+            <span class="font-bold text-indigo-500 dark:text-indigo-400 truncate">${plan.name}</span>
             <span class="font-mono font-bold text-emerald-600 dark:text-emerald-400 shrink-0">${stats.totalRemainingPct.toFixed(1)}% ($${stats.remUsd.toFixed(2)})</span>
           </div>
           ${renderCreditBarHtml(stats.totalRemainingPct, 'bg-indigo-500')}
           <div class="flex justify-between text-[10px] text-slate-400">
-            <span>میزان باقی‌مانده اعتبار</span>
+            <span>${!state.isActivated ? `سهمیه رایگان: ${baseRem} از ${MAX_BASE_REQUESTS} درخواست` : 'میزان باقی‌مانده اعتبار'}</span>
             <span class="font-mono">$${stats.remUsd.toFixed(2)} / $${stats.totalUsd.toFixed(2)}</span>
           </div>
         </div>
@@ -588,7 +661,10 @@ function render() {
         </div>
       </header>
 
-      <div id="eadStatusBar" class="hidden px-4 py-1.5 text-[11px] bg-indigo-500/10 text-indigo-500 dark:text-indigo-400 border-b border-indigo-500/20 text-center"></div>
+      <div id="eadStatusBar" class="${statusText || isSending ? '' : 'hidden'} px-4 py-1.5 text-[11px] bg-indigo-500/10 text-indigo-500 dark:text-indigo-400 border-b border-indigo-500/20 flex items-center justify-center gap-3">
+        <span id="eadStatusText">${statusText}</span>
+        ${isSending ? `<button id="btnStopBar" class="px-2.5 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold">⏹ توقف پاسخ</button>` : ''}
+      </div>
 
       <div id="msgList" class="flex-1 overflow-y-auto p-4 space-y-4 scrollbar-thin">
         ${chat.messages.length === 0 ? `
@@ -629,7 +705,9 @@ function render() {
           <input id="fileInput" type="file" accept="image/*,.pdf,application/pdf,.txt,.md,.json,.csv,.py,.js,.html,.css,.c,.cpp,.java" multiple class="hidden" />
           <button id="btnAttach" class="p-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-sm" title="پیوست تصویر، PDF یا فایل متنی">📎</button>
           <textarea id="chatInput" rows="1" placeholder="پیام خود را بنویسید..." class="flex-1 bg-white dark:bg-[#141b29] border border-slate-300 dark:border-slate-700 rounded-2xl px-3 py-2.5 text-sm resize-none focus:outline-none"></textarea>
-          <button id="btnSend" class="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">${isSending ? '...' : 'ارسال'}</button>
+          ${isSending
+            ? `<button id="btnStop" class="px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-bold">⏹ توقف</button>`
+            : `<button id="btnSend" class="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">ارسال</button>`}
         </div>
       </div>
     </main>
@@ -646,7 +724,7 @@ function render() {
               <button data-model="${item.model}" data-unlocked="${unlocked ? '1' : '0'}" class="model-pick-btn w-full p-3 rounded-xl border text-right flex items-center justify-between transition ${active ? 'bg-indigo-600/15 border-indigo-500' : 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-indigo-500/50'}">
                 <div>
                   <div class="font-mono text-xs font-bold ${active ? 'text-indigo-500 dark:text-indigo-400' : ''}">${item.model}</div>
-                  <div class="text-[10px] text-slate-400 mt-0.5">سطح ${item.planName}</div>
+                  <div class="text-[10px] text-slate-400 mt-0.5">سطح ${item.planName}${item.tag ? ` • ${item.tag}` : ''}</div>
                 </div>
                 <span class="text-xs">${unlocked ? (active ? '✅ فعال' : 'انتخاب') : '🔒 ارتقا'}</span>
               </button>`;
@@ -655,11 +733,11 @@ function render() {
       </div>
     </div>
 
-    <!-- Modal: Telegram Activation -->
+    <!-- Modal: Telegram Activation (بدون هفتگی و ماهانه) -->
     <div id="modalAct" class="modal-overlay fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
       <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4">
         <div class="flex justify-between items-center"><h3 class="font-bold text-sm">فعال‌سازی و ارتقای طرح</h3><button id="btnCloseAct">✕</button></div>
-        <p class="text-xs text-slate-400 leading-relaxed">طرح، دوره و مبلغ اعتبار دلاری را انتخاب کنید (می‌توانید بیشتر از حداقل هر طرح وارد کنید):</p>
+        <p class="text-xs text-slate-400 leading-relaxed">طرح و مبلغ اعتبار دلاری مورد نظر را انتخاب کنید (امکان افزایش مبلغ بیشتر از حداقل هر طرح وجود دارد):</p>
         <div class="space-y-2">
           <label class="block text-[11px] text-slate-400">انتخاب طرح:</label>
           <div class="grid grid-cols-3 gap-2">
@@ -676,19 +754,12 @@ function render() {
           <input id="reqAmountInp" type="number" step="0.5" min="${minUsd}" value="${selectedReqAmount}" class="w-full ltr bg-slate-100 dark:bg-slate-900 border ${amountValid ? 'border-slate-300 dark:border-slate-700' : 'border-rose-500'} rounded-xl px-3 py-2 text-sm font-mono focus:outline-none" />
           ${!amountValid ? `<p class="text-[11px] text-rose-500">حداقل مبلغ برای طرح ${reqPlanObj.name} معادل $${minUsd} دلار است.</p>` : ''}
         </div>
-        <div class="space-y-2">
-          <label class="block text-[11px] text-slate-400">دوره:</label>
-          <div class="grid grid-cols-2 gap-2">
-            <button data-req-cycle="weekly" class="req-cycle-btn py-2 rounded-xl border text-xs font-medium ${selectedReqCycle === 'weekly' ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-slate-100 dark:bg-slate-900 border-slate-300 dark:border-slate-700'}">هفتگی</button>
-            <button data-req-cycle="monthly" class="req-cycle-btn py-2 rounded-xl border text-xs font-medium ${selectedReqCycle === 'monthly' ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-slate-100 dark:bg-slate-900 border-slate-300 dark:border-slate-700'}">ماهانه</button>
-          </div>
-        </div>
         ${state.pendingActivation ? `<div class="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-500 dark:text-amber-400 text-xs text-center">⏳ درخواست ارسال شده است؛ در انتظار تایید خودکار...</div>` : ''}
         <button id="btnRequestActivation" ${!amountValid ? 'disabled' : ''} class="w-full py-2.5 rounded-xl ${amountValid ? 'bg-indigo-600 hover:bg-indigo-500' : 'bg-slate-500 cursor-not-allowed'} text-white text-sm font-medium">📩 ارسال درخواست ($${Number(selectedReqAmount || 0).toFixed(2)})</button>
       </div>
     </div>
 
-    <!-- Drawer: Settings (منوی تمام‌قد شبیه ChatGPT/Gemini) -->
+    <!-- Drawer: Settings (گفتگوی جدید، پروژه‌ها با باز شدن چت‌ها زیر هر پروژه، و گفتگوهای عمومی بدون چت‌های پروژه) -->
     <div id="modalSettings" class="modal-overlay fixed inset-0 z-50 bg-black/50 hidden">
       <div class="fixed inset-y-0 left-0 w-[82%] max-w-sm bg-white dark:bg-[#111827] border-r border-slate-200 dark:border-slate-800 h-full flex flex-col shadow-2xl">
         <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
@@ -701,55 +772,63 @@ function render() {
 
           <button id="btnSettingsNewChat" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">
             <span>✏️</span>
-            <span>${activeProjObj ? `گفتگوی جدید در «${String(activeProjObj.name).replace(/</g, '&lt;')}»` : 'گفتگوی جدید'}</span>
+            <span>گفتگوی جدید</span>
           </button>
 
           <button id="btnSettingsProjects" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 text-sm font-medium">
-            <span class="flex items-center gap-2.5"><span>📁</span><span>${activeProjObj ? `پروژه: ${String(activeProjObj.name).replace(/</g, '&lt;')}` : 'پروژه‌ها'}</span></span>
+            <span class="flex items-center gap-2.5"><span>📁</span><span>پروژه‌ها</span></span>
             <span class="text-xs text-slate-400">${showProjectsSection ? '▴' : '▾'}</span>
           </button>
 
           ${showProjectsSection ? `
-            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2 max-h-64 overflow-y-auto scrollbar-thin">
               <div class="flex gap-1.5">
                 <input id="newProjectInp" type="text" placeholder="نام پروژه جدید..." class="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none" />
                 <button id="btnAddProject" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs">+</button>
               </div>
-              <div class="space-y-1 max-h-32 overflow-y-auto scrollbar-thin">
-                <button data-proj-id="" class="proj-filter-btn w-full text-right px-2.5 py-1.5 rounded-lg text-xs ${!activeProjectFilter ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">همه گفتگوها</button>
-                ${state.projects.map(p => `
-                  <button data-proj-id="${p.id}" class="proj-filter-btn w-full text-right px-2.5 py-1.5 rounded-lg text-xs truncate flex items-center justify-between ${activeProjectFilter === p.id ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">
-                    <span class="truncate">📁 ${String(p.name).replace(/</g, '&lt;')}</span>
-                    <span class="text-[10px] opacity-60">${nonEmptyChats.filter(c => c.projectId === p.id && !c.archived).length}</span>
-                  </button>
-                `).join('')}
+              <div class="space-y-1.5">
+                ${state.projects.length === 0 ? '<div class="text-[11px] text-slate-400 text-center py-2">هنوز پروژه‌ای ساخته نشده</div>' :
+                  state.projects.map(p => {
+                    const isOpen = activeProjectFilter === p.id;
+                    const projChats = nonEmptyChats.filter(c => c.projectId === p.id && !c.archived);
+                    const outsideChats = nonEmptyChats.filter(c => c.projectId !== p.id && !c.archived);
+                    return `
+                      <div class="rounded-lg border ${isOpen ? 'border-indigo-500/50 bg-indigo-500/5' : 'border-transparent'}">
+                        <button data-proj-id="${p.id}" class="proj-filter-btn w-full text-right px-2.5 py-2 rounded-lg text-xs flex items-center justify-between ${isOpen ? 'text-indigo-500 dark:text-indigo-400 font-bold' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">
+                          <span class="truncate">📁 ${String(p.name).replace(/</g, '&lt;')}</span>
+                          <span class="text-[10px] opacity-70">${projChats.length} ${isOpen ? '▴' : '▾'}</span>
+                        </button>
+                        ${isOpen ? `
+                          <div class="px-2 pb-2 space-y-1.5">
+                            <div class="flex gap-1">
+                              <button data-new-proj-id="${p.id}" class="new-chat-in-proj-btn flex-1 py-1.5 px-2 rounded-lg bg-indigo-600 text-white text-[11px] font-medium">+ گفتگوی جدید</button>
+                              <button id="btnToggleAddExistingToProj" class="py-1.5 px-2 rounded-lg bg-slate-200 dark:bg-slate-800 text-[11px]">+ افزودن</button>
+                            </div>
+                            ${showAttachToProjPicker ? `
+                              <div class="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 max-h-24 overflow-y-auto space-y-1">
+                                ${outsideChats.length === 0 ? '<div class="text-[10px] text-slate-400 text-center py-1">گفتگویی نیست</div>' :
+                                  outsideChats.map(c => `<button data-assign-cid="${c.id}" class="assign-proj-btn w-full text-right px-2 py-1 rounded text-[11px] hover:bg-indigo-500/15 truncate">+ ${String(c.title).replace(/</g, '&lt;')}</button>`).join('')}
+                              </div>` : ''}
+                            <div class="space-y-1 border-r-2 border-indigo-500/30 pr-1.5">
+                              ${projChats.length === 0 ? '<div class="text-[10px] text-slate-400 py-1 px-1">گفتگویی در این پروژه نیست</div>' :
+                                projChats.map(c => renderChatRowHtml(c, chat.id)).join('')}
+                            </div>
+                          </div>` : ''}
+                      </div>`;
+                  }).join('')}
               </div>
             </div>` : ''}
-
-          ${activeProjObj ? `
-            <div class="flex items-center justify-between gap-2 pt-1">
-              <button id="btnToggleAddExistingToProj" class="flex-1 py-1.5 px-2.5 rounded-lg bg-indigo-500/10 text-indigo-400 text-[11px] font-medium hover:bg-indigo-500/20">+ افزودن گفتگوی قبلی به پروژه</button>
-              <button id="btnExitProject" class="py-1.5 px-2.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-[11px]">همه</button>
-            </div>
-            ${showAttachToProjPicker ? `
-              <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 max-h-32 overflow-y-auto space-y-1 scrollbar-thin">
-                ${chatsOutsideProject.length === 0 ? '<div class="text-[11px] text-slate-400 text-center py-2">گفتگوی دیگری برای افزودن نیست</div>' :
-                  chatsOutsideProject.map(c => `
-                    <button data-assign-cid="${c.id}" class="assign-proj-btn w-full text-right px-2 py-1.5 rounded-lg text-[11px] hover:bg-indigo-500/15 truncate">+ ${String(c.title).replace(/</g, '&lt;')}</button>
-                  `).join('')}
-              </div>` : ''}
-          ` : ''}
         </div>
 
         <div class="px-4 pt-3 pb-1 flex items-center justify-between text-[11px] font-medium text-slate-400">
-          <span>${showArchivedChats ? 'آرشیو گفتگوها' : (activeProjObj ? `گفتگوهای پروژه ${String(activeProjObj.name).replace(/</g, '&lt;')}` : 'گفتگوهای قبل')}</span>
+          <span>${showArchivedChats ? 'آرشیو گفتگوها' : 'همه گفتگوها'}</span>
           <button id="btnToggleArchiveView" class="text-[10px] text-indigo-500 dark:text-indigo-400 hover:underline">${showArchivedChats ? 'بازگشت به گفتگوها' : '📦 آرشیو'}</button>
         </div>
 
         <div id="settingsChatList" class="flex-1 overflow-y-auto px-3 pb-6 space-y-1 scrollbar-thin">
-          ${visibleChats.length === 0 ? '<div class="text-center text-xs text-slate-400 py-8">گفتگویی ثبت نشده است</div>' : `
-            ${pinnedChats.length > 0 ? `<div class="px-2 py-1 text-[10px] text-slate-400">پین‌شده</div>${pinnedChats.map(c => renderChatRowHtml(c, chat.id)).join('')}` : ''}
-            ${regularChats.length > 0 ? `${pinnedChats.length > 0 ? '<div class="px-2 pt-2 py-1 text-[10px] text-slate-400">گفتگوها</div>' : ''}${regularChats.map(c => renderChatRowHtml(c, chat.id)).join('')}` : ''}
+          ${generalChats.length === 0 ? '<div class="text-center text-xs text-slate-400 py-8">گفتگویی ثبت نشده است</div>' : `
+            ${pinnedGeneral.length > 0 ? `<div class="px-2 py-1 text-[10px] text-slate-400">پین‌شده</div>${pinnedGeneral.map(c => renderChatRowHtml(c, chat.id)).join('')}` : ''}
+            ${regularGeneral.length > 0 ? `${pinnedGeneral.length > 0 ? '<div class="px-2 pt-2 py-1 text-[10px] text-slate-400">گفتگوها</div>' : ''}${regularGeneral.map(c => renderChatRowHtml(c, chat.id)).join('')}` : ''}
           `}
         </div>
       </div>
@@ -885,26 +964,25 @@ function render() {
   const startNewChat = (forceProject = '') => {
     closeSidebar();
     closeModal('modalSettings');
-    const targetProj = forceProject || activeProjectFilter || '';
     if (chat && chat.messages.length === 0) {
-      chat.projectId = targetProj;
+      chat.projectId = forceProject;
       saveState(); render();
       document.getElementById('chatInput').focus();
       return;
     }
     const existingEmpty = state.chats.find(c => c.messages.length === 0);
     if (existingEmpty) {
-      existingEmpty.projectId = targetProj;
+      existingEmpty.projectId = forceProject;
       state.activeChatId = existingEmpty.id;
     } else {
-      const nc = { id: 'c_' + Date.now(), title: 'گفتگوی جدید', messages: [], projectId: targetProj, pinned: false, archived: false };
+      const nc = { id: 'c_' + Date.now(), title: 'گفتگوی جدید', messages: [], projectId: forceProject, pinned: false, archived: false };
       state.chats.unshift(nc); state.activeChatId = nc.id;
     }
     saveState(); render();
   };
 
   document.getElementById('btnHeaderNewChat').onclick = () => startNewChat('');
-  document.getElementById('btnSettingsNewChat').onclick = () => startNewChat(activeProjectFilter);
+  document.getElementById('btnSettingsNewChat').onclick = () => startNewChat('');
   document.getElementById('btnExportPdf').onclick = () => exportChatAsPdf(chat);
 
   document.getElementById('btnSettingsProjects').onclick = () => {
@@ -921,26 +999,21 @@ function render() {
       const pid = 'p_' + Date.now();
       state.projects.unshift({ id: pid, name });
       activeProjectFilter = pid;
-      showProjectsSection = false;
       saveState(); render(); openModal('modalSettings');
     };
   }
   document.querySelectorAll('.proj-filter-btn').forEach(btn => {
     btn.onclick = () => {
-      activeProjectFilter = btn.dataset.projId || '';
+      const pid = btn.dataset.projId || '';
+      activeProjectFilter = activeProjectFilter === pid ? '' : pid;
       showAttachToProjPicker = false;
       render(); openModal('modalSettings');
     };
   });
+  document.querySelectorAll('.new-chat-in-proj-btn').forEach(btn => {
+    btn.onclick = () => startNewChat(btn.dataset.newProjId || '');
+  });
 
-  const btnExitProj = document.getElementById('btnExitProject');
-  if (btnExitProj) {
-    btnExitProj.onclick = () => {
-      activeProjectFilter = '';
-      showAttachToProjPicker = false;
-      render(); openModal('modalSettings');
-    };
-  }
   const btnToggleAssign = document.getElementById('btnToggleAddExistingToProj');
   if (btnToggleAssign) {
     btnToggleAssign.onclick = () => {
@@ -1050,9 +1123,6 @@ function render() {
       render(); openModal('modalAct');
     };
   });
-  document.querySelectorAll('.req-cycle-btn').forEach(btn => {
-    btn.onclick = () => { selectedReqCycle = btn.dataset.reqCycle; render(); openModal('modalAct'); };
-  });
   document.getElementById('reqAmountInp').oninput = (e) => {
     selectedReqAmount = parseFloat(e.target.value);
     const btnReq = document.getElementById('btnRequestActivation');
@@ -1071,25 +1141,24 @@ function render() {
       return;
     }
     const reqPlan = PLANS[selectedReqPlan] || PLANS.plus;
-    const cycleFa = selectedReqCycle === 'monthly' ? 'ماهانه' : 'هفتگی';
     const keyboard = {
       inline_keyboard: [
         [
-          { text: `✅ تایید ${reqPlan.name} ($${amt.toFixed(2)} - ${cycleFa})`, callback_data: `ACT:${deviceId}:${selectedReqPlan}:${selectedReqCycle}:${amt.toFixed(2)}` },
+          { text: `✅ تایید ${reqPlan.name} ($${amt.toFixed(2)})`, callback_data: `ACT:${deviceId}:${selectedReqPlan}:${amt.toFixed(2)}` },
         ],
         [
-          { text: 'پلاس $1', callback_data: `ACT:${deviceId}:plus:weekly:1.00` },
-          { text: 'پرو $2', callback_data: `ACT:${deviceId}:pro:weekly:2.00` },
-          { text: 'اولترا $4', callback_data: `ACT:${deviceId}:ultra:weekly:4.00` },
+          { text: 'پلاس $1', callback_data: `ACT:${deviceId}:plus:1.00` },
+          { text: 'پرو $2', callback_data: `ACT:${deviceId}:pro:2.00` },
+          { text: 'اولترا $4', callback_data: `ACT:${deviceId}:ultra:4.00` },
         ],
         [
-          { text: '❌ رد درخواست', callback_data: `ACT:${deviceId}:REJECT:${selectedReqCycle}:0` },
+          { text: '❌ رد درخواست', callback_data: `ACT:${deviceId}:REJECT:0` },
         ],
       ],
     };
     setStatus('در حال ارسال درخواست فعال‌سازی...');
     const ok = await sendTelegramMessage(
-      `🔔 درخواست فعال‌سازی جدید\nID: ${deviceId}\nطرح درخواستی: ${reqPlan.name} (${cycleFa})\nمبلغ درخواستی: $${amt.toFixed(2)}`,
+      `🔔 درخواست فعال‌سازی جدید\nID: ${deviceId}\nطرح درخواستی: ${reqPlan.name}\nمبلغ درخواستی: $${amt.toFixed(2)}`,
       keyboard
     );
     if (ok) {
@@ -1145,13 +1214,32 @@ function render() {
   document.getElementById('chatInput').onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      document.getElementById('btnSend').click();
+      if (!isSending) document.getElementById('btnSend')?.click();
     }
   };
 
-  document.getElementById('btnSend').onclick = async () => {
+  const handleStop = () => {
+    if (currentAbortController) {
+      currentAbortController.abort();
+    }
+    isSending = false;
+    setStatus('پاسخ متوقف شد', 2000);
+    render();
+  };
+  const btnStop = document.getElementById('btnStop');
+  if (btnStop) btnStop.onclick = handleStop;
+  const btnStopBar = document.getElementById('btnStopBar');
+  if (btnStopBar) btnStopBar.onclick = handleStop;
+
+  const btnSend = document.getElementById('btnSend');
+  if (btnSend) btnSend.onclick = async () => {
     if (isSending) return;
     checkPlanState();
+    if (!state.isActivated && (state.baseRequestsUsed || 0) >= MAX_BASE_REQUESTS) {
+      showToast('سهمیه ۳ درخواست رایگان به پایان رسید! لطفاً طرح خود را ارتقا دهید.');
+      openModal('modalAct');
+      return;
+    }
     const curStats = getUsageStats();
     if (curStats.remUsd <= 0) {
       showToast('موجودی اعتبار شما به پایان رسیده است!');
@@ -1169,97 +1257,155 @@ function render() {
     const usedAttachments = [...pendingAttachments];
     pendingAttachments = [];
     if (chat.messages.length === 0) chat.title = (text || usedAttachments[0]?.name || 'گفتگو').slice(0, 28);
-    if (activeProjectFilter && !chat.projectId) chat.projectId = activeProjectFilter;
     chat.messages.push({ role: 'user', content: text, attachments: usedAttachments });
-    isSending = true; saveState(); render();
+    isSending = true;
+    currentAbortController = new AbortController();
+    saveState(); render();
 
-    const doWebSearch = state.webSearchMode === 'on' || (state.webSearchMode === 'auto' && shouldAutoWebSearch(text));
-    let liveSearchContext = '';
-    if (doWebSearch && text) {
-      setStatus('🌐 در حال جستجوی وب...');
-      liveSearchContext = await fetchLiveWebSearch(text);
-    }
-
-    setStatus('در حال دریافت پاسخ...');
-    const sysPrompt = {
-      role: 'system',
-      content: 'همیشه فرمول‌ها و معادلات ریاضی را با LaTeX ($...$ و $$...$$) بنویس. هر وقت نمودار یا مقایسه عددی لازم بود، یک بلوک کد با زبان chartjs و JSON معتبر Chart.js (شامل type, data.labels, data.datasets با رنگ‌های واضح روی پس‌زمینه سفید) بنویس تا گرافیکی نمایش داده شود.' +
-        (liveSearchContext ? `\n\nنتایج جستجوی زنده وب برای پاسخ دقیق و به‌روز:\n${liveSearchContext}` : ''),
-    };
-
-    const apiMessages = [sysPrompt, ...chat.messages.map((m) => {
-      if (m.role === 'user' && Array.isArray(m.attachments) && m.attachments.length > 0) {
-        const parts = [];
-        let combinedText = m.content || '';
-        m.attachments.forEach((a) => {
-          if (a.type === 'text' || a.type === 'pdf') {
-            combinedText += `\n\n[فایل پیوست (${a.type === 'pdf' ? 'PDF' : 'متنی'}): ${a.name}]\n${a.textContent}`;
-          }
-        });
-        if (combinedText.trim()) parts.push({ type: 'text', text: combinedText.trim() });
-        m.attachments.forEach((a) => {
-          if (a.type === 'image' && a.dataUrl) parts.push({ type: 'image_url', image_url: { url: a.dataUrl } });
-        });
-        return { role: 'user', content: parts.length > 0 ? parts : combinedText };
-      }
-      return { role: m.role, content: m.content };
-    })];
+    const sig = currentAbortController.signal;
 
     try {
-      const makeRequest = async (withSearch) => {
-        const body = { model: state.selectedModel, messages: apiMessages };
-        if (withSearch && !liveSearchContext) body.web_search_options = { search_context_size: 'medium' };
-        return fetch('https://api.gapgpt.app/v1/chat/completions', {
+      // ۱. مدل تبدیل متن به صوت در طرح پرو (gpt-4o-mini-tts)
+      if (state.selectedModel === 'gpt-4o-mini-tts') {
+        setStatus('🎙 در حال تبدیل متن به صوت...');
+        const r = await fetchWithTimeoutAndRetry('https://api.gapgpt.app/v1/audio/speech', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
-          body: JSON.stringify(body),
+          body: JSON.stringify({ model: 'gpt-4o-mini-tts', input: text || 'سلام', voice: 'alloy' }),
+        }, sig);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const blob = await r.blob();
+        const audioDataUrl = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+        const costUsd = estimateBilledCostUsd(state.selectedModel, 0, 0, 'audio', state.activePlan);
+        state.totalSpentUsd = (state.totalSpentUsd || 0) + costUsd;
+        state.creditRemainingUsd = Math.max(0, (state.creditRemainingUsd ?? 0) - costUsd);
+        state.tokenLogs.unshift({ model: state.selectedModel, in: text.length, out: 0, costUsd, date: todayStr(0), time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }) });
+        chat.messages.push({ role: 'assistant', content: 'فایل صوتی آماده شد:', audio: audioDataUrl, model: state.selectedModel });
+        setStatus('صوت آماده شد', 2000);
+      }
+      // ۲. مدل تولید تصویر در طرح اولترا (dall-e-3)
+      else if (state.selectedModel === 'dall-e-3') {
+        setStatus('🎨 در حال تولید تصویر...');
+        const r = await fetchWithTimeoutAndRetry('https://api.gapgpt.app/v1/images/generations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+          body: JSON.stringify({ model: 'dall-e-3', prompt: text || 'A clean artistic illustration', n: 1, size: '1024x1024' }),
+        }, sig);
+        const rawText = await r.text();
+        let data = {};
+        try { data = JSON.parse(rawText); } catch (e) { throw new Error(`پاسخ نامعتبر (${r.status}): ${rawText.slice(0, 120)}`); }
+        if (!r.ok) throw new Error(data.error?.message || `HTTP ${r.status}`);
+        const item = data.data?.[0] || {};
+        const imgUrl = item.url || (item.b64_json ? `data:image/png;base64,${item.b64_json}` : '');
+        const costUsd = estimateBilledCostUsd(state.selectedModel, 0, 0, 'image', state.activePlan);
+        state.totalSpentUsd = (state.totalSpentUsd || 0) + costUsd;
+        state.creditRemainingUsd = Math.max(0, (state.creditRemainingUsd ?? 0) - costUsd);
+        state.tokenLogs.unshift({ model: state.selectedModel, in: text.length, out: 0, costUsd, date: todayStr(0), time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }) });
+        chat.messages.push({ role: 'assistant', content: imgUrl ? 'تصویر تولید شد:' : 'تصویری دریافت نشد.', images: imgUrl ? [imgUrl] : [], model: state.selectedModel });
+        setStatus('تصویر آماده شد', 2000);
+      }
+      // ۳. مدل‌های متنی و چندوجهی
+      else {
+        const doWebSearch = state.webSearchMode === 'on' || (state.webSearchMode === 'auto' && shouldAutoWebSearch(text));
+        let liveSearchContext = '';
+        if (doWebSearch && text) {
+          setStatus('🌐 در حال جستجوی وب...');
+          liveSearchContext = await fetchLiveWebSearch(text, sig);
+        }
+
+        if (sig.aborted) throw new DOMException('Aborted', 'AbortError');
+        setStatus('در حال دریافت پاسخ...');
+
+        const sysPrompt = {
+          role: 'system',
+          content: 'همیشه فرمول‌ها و معادلات ریاضی را با LaTeX ($...$ و $$...$$) بنویس. هر وقت نمودار یا مقایسه عددی لازم بود، یک بلوک کد با زبان chartjs و JSON معتبر Chart.js (شامل type, data.labels, data.datasets با رنگ‌های واضح روی پس‌زمینه سفید) بنویس تا گرافیکی نمایش داده شود.' +
+            (liveSearchContext ? `\n\nنتایج جستجوی زنده وب برای پاسخ دقیق و به‌روز:\n${liveSearchContext}` : ''),
+        };
+
+        const apiMessages = [sysPrompt, ...chat.messages.map((m) => {
+          if (m.role === 'user' && Array.isArray(m.attachments) && m.attachments.length > 0) {
+            const parts = [];
+            let combinedText = m.content || '';
+            m.attachments.forEach((a) => {
+              if (a.type === 'text' || a.type === 'pdf') {
+                combinedText += `\n\n[فایل پیوست (${a.type === 'pdf' ? 'PDF' : 'متنی'}): ${a.name}]\n${a.textContent}`;
+              }
+            });
+            if (combinedText.trim()) parts.push({ type: 'text', text: combinedText.trim() });
+            m.attachments.forEach((a) => {
+              if (a.type === 'image' && a.dataUrl) parts.push({ type: 'image_url', image_url: { url: a.dataUrl } });
+            });
+            return { role: 'user', content: parts.length > 0 ? parts : combinedText };
+          }
+          return { role: m.role, content: m.content };
+        })];
+
+        const makeRequest = async (withSearch) => {
+          const body = { model: state.selectedModel, messages: apiMessages };
+          if (withSearch && !liveSearchContext) body.web_search_options = { search_context_size: 'medium' };
+          return fetchWithTimeoutAndRetry('https://api.gapgpt.app/v1/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+            body: JSON.stringify(body),
+          }, sig);
+        };
+
+        let r = await makeRequest(doWebSearch);
+        if (!r.ok && doWebSearch && !sig.aborted) r = await makeRequest(false);
+
+        const rawText = await r.text();
+        let data = {};
+        try { data = JSON.parse(rawText); } catch (e) { throw new Error(`پاسخ نامعتبر (${r.status}): ${rawText.slice(0, 120)}`); }
+        if (!r.ok) throw new Error(data.error?.message || `HTTP ${r.status}`);
+
+        const choiceMsg = data.choices?.[0]?.message || {};
+        const inTok = data.usage?.prompt_tokens || 0, outTok = data.usage?.completion_tokens || 0;
+        state.totalInputTokens += inTok;
+        state.totalOutputTokens += outTok;
+
+        const hasImages = Array.isArray(choiceMsg.images) && choiceMsg.images.length > 0;
+        const hasAudio = Boolean(choiceMsg.audio?.data || choiceMsg.audio?.url);
+        const kind = hasImages ? 'image' : (hasAudio ? 'audio' : 'text');
+
+        const costUsd = estimateBilledCostUsd(state.selectedModel, inTok, outTok, kind, state.activePlan);
+        state.totalSpentUsd = (state.totalSpentUsd || 0) + costUsd;
+        state.creditRemainingUsd = Math.max(0, (state.creditRemainingUsd ?? 0) - costUsd);
+
+        state.tokenLogs.unshift({
+          model: state.selectedModel,
+          in: inTok,
+          out: outTok,
+          costUsd,
+          date: todayStr(0),
+          time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
         });
-      };
+        if (state.tokenLogs.length > 200) state.tokenLogs.pop();
 
-      let r = await makeRequest(doWebSearch);
-      if (!r.ok && doWebSearch) r = await makeRequest(false);
+        chat.messages.push({
+          role: 'assistant',
+          content: choiceMsg.content || '',
+          images: choiceMsg.images || [],
+          audio: choiceMsg.audio?.data || choiceMsg.audio?.url || null,
+          model: state.selectedModel,
+        });
+        setStatus('پاسخ دریافت شد', 2000);
+      }
 
-      const rawText = await r.text();
-      let data = {};
-      try { data = JSON.parse(rawText); } catch (e) { throw new Error(`پاسخ نامعتبر (${r.status}): ${rawText.slice(0, 120)}`); }
-      if (!r.ok) throw new Error(data.error?.message || `HTTP ${r.status}`);
-
-      const choiceMsg = data.choices?.[0]?.message || {};
-      const inTok = data.usage?.prompt_tokens || 0, outTok = data.usage?.completion_tokens || 0;
-      state.totalInputTokens += inTok;
-      state.totalOutputTokens += outTok;
-
-      const hasImages = Array.isArray(choiceMsg.images) && choiceMsg.images.length > 0;
-      const hasAudio = Boolean(choiceMsg.audio?.data || choiceMsg.audio?.url);
-      const kind = hasImages ? 'image' : (hasAudio ? 'audio' : 'text');
-
-      const costUsd = estimateBilledCostUsd(state.selectedModel, inTok, outTok, kind, state.activePlan);
-      state.totalSpentUsd = (state.totalSpentUsd || 0) + costUsd;
-      state.creditRemainingUsd = Math.max(0, (state.creditRemainingUsd ?? 0) - costUsd);
-
-      state.tokenLogs.unshift({
-        model: state.selectedModel,
-        in: inTok,
-        out: outTok,
-        costUsd,
-        date: todayStr(0),
-        time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-      });
-      if (state.tokenLogs.length > 200) state.tokenLogs.pop();
-
-      chat.messages.push({
-        role: 'assistant',
-        content: choiceMsg.content || '',
-        images: choiceMsg.images || [],
-        audio: choiceMsg.audio?.data || choiceMsg.audio?.url || null,
-        model: state.selectedModel,
-      });
-      setStatus('پاسخ دریافت شد', 2000);
+      if (!state.isActivated) {
+        state.baseRequestsUsed = (state.baseRequestsUsed || 0) + 1;
+      }
     } catch (err) {
-      chat.messages.push({ role: 'assistant', content: 'خطا: ' + err.message, model: state.selectedModel });
-      setStatus('خطا در دریافت پاسخ', 3000);
+      if (err?.name === 'AbortError' || sig.aborted) {
+        chat.messages.push({ role: 'assistant', content: '⏹ پاسخ‌گویی توسط شما متوقف شد.', model: state.selectedModel });
+        setStatus('پاسخ متوقف شد', 2000);
+      } else {
+        chat.messages.push({ role: 'assistant', content: friendlyErrorMessage(err), model: state.selectedModel });
+        setStatus('خطا در دریافت پاسخ', 3000);
+      }
     }
-    isSending = false; saveState(); render();
+    isSending = false;
+    currentAbortController = null;
+    saveState(); render();
   };
 }
 

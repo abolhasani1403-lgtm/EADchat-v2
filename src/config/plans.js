@@ -7,6 +7,7 @@ export const TELEGRAM_CHAT_ID = '1547107347';
 
 export const MODELS_LOCKED = true;
 export const DEFAULT_MODEL = 'gpt-6-luna';
+export const MAX_BASE_REQUESTS = 3;
 
 // ضریب نهایی هزینه مصرف (3.5x مطابق AdminConfig.java)
 export const COST_MARKUP = 3.5;
@@ -27,8 +28,19 @@ export const MODEL_PRICING_PER_1M = {
   'gpt-6-luna': { input: 0.10, output: 0.50 },
   'claude-haiku-5-5': { input: 0.10, output: 0.50 },
   'gpt-5.4-nano': { input: 0.20, output: 1.25 },
+  'gpt-5.6-luna': { input: 0.15, output: 0.75 },
   'gemini-4-hydrogen': { input: 1.50, output: 7.50 },
+  'gpt-6.2-sol': { input: 1.25, output: 5.00 },
+  'gpt-6.1-terra': { input: 1.75, output: 7.00 },
+  'gpt-4o-mini-tts': { input: 0.60, output: 12.00 },
   'claude-opus-5-5': { input: 4.00, output: 20.00 },
+  'gpt-6-astra': { input: 5.00, output: 20.00 },
+  'dall-e-3': { input: 0.00, output: 0.00 },
+};
+
+export const MODEL_TAGS = {
+  'gpt-4o-mini-tts': '🎙 تبدیل متن به صوت',
+  'dall-e-3': '🎨 تولید تصویر',
 };
 
 export function lookupRate(modelName) {
@@ -37,16 +49,15 @@ export function lookupRate(modelName) {
   if (key.includes('luna') || key.includes('haiku') || key.includes('small') || key.includes('nano')) {
     return { input: 0.15, output: 0.80 };
   }
-  if (key.includes('hydrogen') || key.includes('gpt-5') || key.includes('gpt-4.5')) {
+  if (key.includes('hydrogen') || key.includes('sol') || key.includes('terra') || key.includes('gpt-5') || key.includes('gpt-4.5')) {
     return { input: 1.50, output: 7.50 };
   }
-  if (key.includes('opus') || key.includes('claude-4')) {
+  if (key.includes('opus') || key.includes('astra') || key.includes('claude-4')) {
     return { input: 4.00, output: 20.00 };
   }
   return DEFAULT_PRICE_PER_1M;
 }
 
-// محاسبه دقیق هزینه با اعمال ضریب ۳.۵ برابری و ضرایب سطوح (0.80 / 0.85 / 0.90 / 0.95)
 export function estimateBilledCostUsd(modelName, promptTokens, completionTokens, kind = 'text', tier = 'base') {
   let base = 0;
   if (kind === 'image') {
@@ -62,7 +73,6 @@ export function estimateBilledCostUsd(modelName, promptTokens, completionTokens,
   return baseCost / factor;
 }
 
-// حداقل هزینه دلاری هر طرح: پایه رایگان (۰.۲۰ دلار اعتبار اولیه)، پلاس حداقل ۱ دلار، پرو حداقل ۲ دلار، اولترا حداقل ۴ دلار
 export const PLANS = {
   base: {
     name: 'پایه (Base)',
@@ -76,20 +86,20 @@ export const PLANS = {
     shortName: 'Plus',
     minUsd: 1.00,
     creditUsd: 1.00,
-    models: ['gpt-5.4-nano'],
+    models: ['gpt-5.4-nano', 'gpt-5.6-luna', 'claude-haiku-5-5'],
   },
   pro: {
     name: 'پرو',
     shortName: 'Pro',
     minUsd: 2.00,
     creditUsd: 2.00,
-    models: ['gemini-4-hydrogen'],
+    models: ['gemini-4-hydrogen', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-4o-mini-tts'],
   },
   ultra: {
     name: 'اولترا',
     shortName: 'Ultra',
     minUsd: 4.00,
     creditUsd: 4.00,
-    models: ['claude-opus-5-5'],
+    models: ['claude-opus-5-5', 'gpt-6-astra', 'dall-e-3'],
   },
 };
