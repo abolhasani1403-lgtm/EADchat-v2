@@ -257,6 +257,7 @@ function loadState() {
       if (typeof parsed.isActivated !== 'boolean') {
         parsed.isActivated = parsed.activePlan !== 'base';
       }
+      if (!Array.isArray(parsed.projects)) parsed.projects = [];
       const emptyChat = (parsed.chats || []).find(c => !c.messages || c.messages.length === 0);
       if (emptyChat) {
         parsed.activeChatId = emptyChat.id;
@@ -286,6 +287,7 @@ function loadState() {
     totalOutputTokens: 0,
     masterUnlocked: false,
     tokenLogs: [],
+    projects: [],
     chats: [{ id: firstId, title: 'گفتگوی جدید', messages: [] }],
     activeChatId: firstId,
   };
@@ -294,17 +296,20 @@ function loadState() {
 let state = loadState();
 if (!Array.isArray(state.tokenLogs)) state.tokenLogs = [];
 if (!Array.isArray(state.handledUpdateIds)) state.handledUpdateIds = [];
+if (!Array.isArray(state.projects)) state.projects = [];
 if (!state.webSearchMode) state.webSearchMode = 'auto';
 
 let deviceId = '';
 let isSending = false;
-let masterTapCount = 0;
 let chartCounter = 0;
 let logStartDate = todayStr(-1);
 let logEndDate = todayStr(0);
 let pendingAttachments = [];
 let selectedReqPlan = 'plus';
 let selectedReqCycle = 'weekly';
+let chatSearchQuery = '';
+let showProjectsSection = false;
+let activeProjectFilter = '';
 
 function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} }
 
@@ -346,7 +351,6 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
   let s = String(text || '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  // محافظت از بلوک‌های کد و نمودار با جای‌گذاری موقت تا # داخل کد تغییر نکند
   const placeholders = [];
   const putPh = (html) => {
     const idx = placeholders.length;
@@ -354,45 +358,52 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
     return `@@EAD_PH_${idx}@@`;
   };
 
+  // ۱. محافظت از بلوک‌های نمودار (پس‌زمینه سفید طبق درخواست کاربر)
   s = s.replace(/```chartjs\n([\s\S]*?)```/g, (_, jsonStr) => {
     const cid = `ead_chart_${++chartCounter}`;
     pendingCharts.push({ id: cid, raw: jsonStr });
-    return putPh(`<div class="my-3 p-3 rounded-xl bg-slate-900/90 border border-slate-700 ltr"><div class="relative h-60"><canvas id="${cid}"></canvas></div></div>`);
+    return putPh(`<div class="my-3 p-3 rounded-xl bg-white border border-slate-200 text-slate-900 shadow-sm ltr"><div class="relative h-60"><canvas id="${cid}"></canvas></div></div>`);
   });
 
+  // ۲. محافظت از بلوک‌های کد
   s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) =>
     putPh(`<div class="my-2 rounded-xl overflow-hidden border border-slate-700 bg-[#0d1117] text-slate-100 ltr"><div class="px-3 py-1 bg-slate-800 text-[10px] text-slate-300">${lang || 'code'}</div><pre class="p-3 overflow-x-auto text-xs"><code>${code}</code></pre></div>`)
   );
 
-  // تبدیل تیترهای مارک‌داون (#، ##، ### و...) به عنوان تمیز بدون نمایش علامت #
+  // ۳. محافظت از فرمول‌های LaTeX ($$...$$، $...$، \[...\]، \(...\)) پیش از پردازش مارک‌داون
+  s = s.replace(/\$\$([\s\S]*?)\$\$/g, (m) => putPh(m));
+  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (m) => putPh(m));
+  s = s.replace(/\\\(([\s\S]*?)\\\)/g, (m) => putPh(m));
+  s = s.replace(/\$([^\n$]+?)\$/g, (m) => putPh(m));
+
+  // ۴. تبدیل تیترهای مارک‌داون (#، ##، ### و...) به عنوان تمیز بدون نمایش علامت #
   s = s.replace(/^\s*#{1,6}\s+(.+)$/gm, (_, heading) =>
-    `<div class="font-bold text-indigo-400 text-[15px] mt-3 mb-1">${heading.trim()}</div>`
+    `<div class="font-bold text-indigo-600 dark:text-indigo-400 text-[15px] mt-3 mb-1">${heading.trim()}</div>`
   );
 
-  // تبدیل خط جداکننده (--- یا ***)
-  s = s.replace(/^\s*[-*_]{3,}\s*$/gm, '<hr class="my-2 border-slate-300/30 dark:border-slate-700/60" />');
+  // ۵. خط جداکننده و بولت‌لیست‌ها
+  s = s.replace(/^\s*[-*_]{3,}\s*$/gm, '<hr class="my-2 border-slate-300/40 dark:border-slate-700/60" />');
+  s = s.replace(/^\s*[-*]\s+(.+)$/gm, '<div class="pr-3 relative"><span class="absolute right-0 text-indigo-500">•</span>$1</div>');
 
-  // تبدیل بولت‌لیست‌های مارک‌داون
-  s = s.replace(/^\s*[-*]\s+(.+)$/gm, '<div class="pr-3 relative"><span class="absolute right-0 text-indigo-400">•</span>$1</div>');
-
-  // تصاویر و لینک‌ها
+  // ۶. تصاویر، لینک‌ها، کد خطی، بولد و ایتالیک
   s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+|data:image\/[^\s)]+)\)/g, (_, alt, url) =>
-    `<div class="my-2"><img src="${url}" alt="${alt}" class="rounded-xl max-w-full border border-slate-700" /><a href="${url}" target="_blank" rel="noopener noreferrer" class="text-[11px] text-indigo-400 underline block mt-1">باز کردن تصویر</a></div>`
+    `<div class="my-2"><img src="${url}" alt="${alt}" class="rounded-xl max-w-full border border-slate-300 dark:border-slate-700" /><a href="${url}" target="_blank" rel="noopener noreferrer" class="text-[11px] text-indigo-500 underline block mt-1">باز کردن تصویر</a></div>`
   );
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) =>
-    `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline">${label}</a>`
+    `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-indigo-500 dark:text-indigo-400 hover:underline">${label}</a>`
   );
   s = s.replace(/(https?:\/\/[^\s<]+\.(?:mp3|wav|ogg|m4a)(?:\?[^\s<]*)?)/gi, (url) =>
     `<div class="my-2 ltr"><audio controls src="${url}" class="w-full"></audio></div>`
   );
   s = s.replace(/(^|[\s>])(https?:\/\/[^\s<]+)/g, (_, prefix, url) =>
-    `${prefix}<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline ltr inline-block break-all">${url}</a>`
+    `${prefix}<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-indigo-500 dark:text-indigo-400 hover:underline ltr inline-block break-all">${url}</a>`
   );
-  s = s.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-indigo-400 text-xs font-mono ltr">$1</code>');
+  s = s.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-indigo-500 dark:text-indigo-400 text-xs font-mono ltr">$1</code>');
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
   s = s.replace(/\n/g, '<br>');
 
-  // بازگردانی بلوک‌های کد و نمودار
+  // ۷. بازگردانی بلوک‌های کد، نمودار و فرمول‌های LaTeX دست‌نخورده
   s = s.replace(/@@EAD_PH_(\d+)@@/g, (_, idx) => placeholders[Number(idx)] || '');
 
   let mediaHtml = '';
@@ -406,7 +417,7 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
   if (Array.isArray(images)) {
     images.forEach(img => {
       const src = typeof img === 'string' ? img : (img?.url || img?.image_url?.url || '');
-      if (src) mediaHtml += `<div class="mt-2"><img src="${src}" class="rounded-xl max-w-full border border-slate-700" /></div>`;
+      if (src) mediaHtml += `<div class="mt-2"><img src="${src}" class="rounded-xl max-w-full border border-slate-300 dark:border-slate-700" /></div>`;
     });
   }
   if (audioData) {
@@ -457,13 +468,19 @@ function render() {
     return (!logStartDate || d >= logStartDate) && (!logEndDate || d <= logEndDate);
   });
 
+  const visibleChats = state.chats.filter(c => {
+    const matchSearch = !chatSearchQuery || String(c.title || '').toLowerCase().includes(chatSearchQuery.toLowerCase());
+    const matchProj = !activeProjectFilter || c.projectId === activeProjectFilter;
+    return matchSearch && matchProj;
+  });
+
   const searchLabel = state.webSearchMode === 'auto' ? 'هوشمند' : (state.webSearchMode === 'on' ? 'روشن' : 'خاموش');
 
   document.getElementById('app').innerHTML = `
-    <!-- Backdrop برای بستن منوی کشویی با لمس بیرون منو -->
+    <!-- Backdrop برای بستن منوی کشویی با لمس بیرون -->
     <div id="sidebarBackdrop" class="fixed inset-0 z-30 bg-black/50 hidden md:hidden"></div>
 
-    <!-- منوی کشویی (سه خط بالا سمت راست): بدون گفتگوها، بدون گفتگوی جدید، بدون دکمه تنظیمات -->
+    <!-- منوی سه خط (ارتقا طرح -> باقی‌مانده اعتبار -> لاگ -> حالت صفحه نمایش) -->
     <aside id="sidebar" class="fixed md:static inset-y-0 right-0 z-40 w-72 bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 flex flex-col transform translate-x-full md:translate-x-0 transition-transform">
       <div class="p-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
         <div class="flex items-center gap-2.5">
@@ -474,23 +491,19 @@ function render() {
       </div>
 
       <div class="p-3 space-y-3 text-xs flex-1 overflow-y-auto scrollbar-thin">
-        <!-- ۱. ارتقا طرح -->
         <button id="btnOpenActivate" class="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow-sm">⬆️ ارتقا طرح و فعال‌سازی</button>
 
-        <!-- ۲. میزان باقی‌مانده اعتبار -->
         <div class="p-3 rounded-xl bg-slate-100 dark:bg-slate-900 space-y-2 border border-slate-200 dark:border-slate-800">
           <div class="flex justify-between items-center">
-            <span class="font-bold text-indigo-400">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span>
-            <span class="font-mono font-bold text-emerald-400">${stats.totalRemainingPct.toFixed(1)}%</span>
+            <span class="font-bold text-indigo-500 dark:text-indigo-400">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span>
+            <span class="font-mono font-bold text-emerald-600 dark:text-emerald-400">${stats.totalRemainingPct.toFixed(1)}%</span>
           </div>
           ${renderCreditBarHtml(stats.totalRemainingPct, 'bg-indigo-500')}
           <div class="text-[10px] text-slate-400">میزان باقی‌مانده اعتبار</div>
         </div>
 
-        <!-- ۳. لاگ مصرف -->
         <button id="btnOpenLogs" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium">📊 لاگ مصرف</button>
 
-        <!-- ۴. حالت صفحه نمایش -->
         <div class="flex items-center justify-between p-3 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
           <span>حالت صفحه نمایش:</span>
           <button id="btnThemeSidebar" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-medium">${state.theme === 'dark' ? '🌙 تاریک' : '☀️ روشن'}</button>
@@ -498,7 +511,7 @@ function render() {
       </div>
     </aside>
 
-    <!-- صفحه اصلی: بدون نمایش میزان اعتبار -->
+    <!-- صفحه اصلی (بدون نمایش میزان اعتبار) -->
     <main class="flex-1 flex flex-col min-w-0">
       <header class="h-14 border-b border-slate-200 dark:border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
@@ -509,21 +522,21 @@ function render() {
           </button>
         </div>
         <div class="flex items-center gap-1.5">
-          <button id="btnHeaderNewChat" class="px-2.5 py-1.5 rounded-xl bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-400 text-xs font-medium" title="گفتگوی جدید">+ جدید</button>
+          <button id="btnHeaderNewChat" class="px-2.5 py-1.5 rounded-xl bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-500 dark:text-indigo-400 text-xs font-medium" title="گفتگوی جدید">+ جدید</button>
           <button id="btnExportPdf" class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium" title="خروجی PDF">📄 PDF</button>
-          <button id="btnOpenSettingsHeader" class="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm" title="تنظیمات">⚙️</button>
+          <button id="btnOpenSettingsHeader" class="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm" title="تنظیمات و گفتگوها">⚙️</button>
         </div>
       </header>
 
-      <div id="eadStatusBar" class="hidden px-4 py-1.5 text-[11px] bg-indigo-500/10 text-indigo-400 border-b border-indigo-500/20 text-center"></div>
+      <div id="eadStatusBar" class="hidden px-4 py-1.5 text-[11px] bg-indigo-500/10 text-indigo-500 dark:text-indigo-400 border-b border-indigo-500/20 text-center"></div>
 
       <div id="msgList" class="flex-1 overflow-y-auto p-4 space-y-4 scrollbar-thin">
         ${chat.messages.length === 0 ? `
           <div class="text-center pt-14 space-y-3 max-w-md mx-auto">
             <div class="w-12 h-12 mx-auto rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white text-xl font-bold shadow-lg">E</div>
             <h2 class="text-xl font-bold">EADchat آماده پاسخگویی است</h2>
-            <p class="text-xs text-slate-400">مدل فعال: <span class="font-mono text-indigo-400">${state.selectedModel}</span></p>
-            ${!state.isActivated ? `<button id="btnBannerActivate" class="mt-2 px-4 py-2 rounded-xl bg-amber-600/20 border border-amber-500/40 text-amber-400 text-xs hover:bg-amber-600/30">🔓 ارتقا طرح و باز کردن تمام مدل‌ها</button>` : ''}
+            <p class="text-xs text-slate-400">مدل فعال: <span class="font-mono text-indigo-500 dark:text-indigo-400">${state.selectedModel}</span></p>
+            ${!state.isActivated ? `<button id="btnBannerActivate" class="mt-2 px-4 py-2 rounded-xl bg-amber-600/20 border border-amber-500/40 text-amber-500 dark:text-amber-400 text-xs hover:bg-amber-600/30">🔓 ارتقا طرح و باز کردن تمام مدل‌ها</button>` : ''}
           </div>` :
           chat.messages.map((m, idx) => m.role === 'user'
             ? `<div class="flex flex-col items-start gap-1">
@@ -548,7 +561,7 @@ function render() {
               </div>`).join('')}
           </div>` : ''}
         <div class="flex items-center justify-between gap-2">
-          <button id="btnToggleSearch" class="px-3 py-1 rounded-full text-[11px] font-medium border transition ${state.webSearchMode !== 'off' ? 'bg-emerald-500/20 border-emerald-500 text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'}">
+          <button id="btnToggleSearch" class="px-3 py-1 rounded-full text-[11px] font-medium border transition ${state.webSearchMode !== 'off' ? 'bg-emerald-500/20 border-emerald-500 text-emerald-600 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'}">
             🌐 جستجوی وب: ${searchLabel}
           </button>
         </div>
@@ -572,7 +585,7 @@ function render() {
             return `
               <button data-model="${item.model}" data-unlocked="${unlocked ? '1' : '0'}" class="model-pick-btn w-full p-3 rounded-xl border text-right flex items-center justify-between transition ${active ? 'bg-indigo-600/15 border-indigo-500' : 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-indigo-500/50'}">
                 <div>
-                  <div class="font-mono text-xs font-bold ${active ? 'text-indigo-400' : ''}">${item.model}</div>
+                  <div class="font-mono text-xs font-bold ${active ? 'text-indigo-500 dark:text-indigo-400' : ''}">${item.model}</div>
                   <div class="text-[10px] text-slate-400 mt-0.5">سطح ${item.planName}</div>
                 </div>
                 <span class="text-xs">${unlocked ? (active ? '✅ فعال' : 'انتخاب') : '🔒 ارتقا'}</span>
@@ -602,64 +615,56 @@ function render() {
             <button data-req-cycle="monthly" class="req-cycle-btn py-2 rounded-xl border text-xs font-medium ${selectedReqCycle === 'monthly' ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-slate-100 dark:bg-slate-900 border-slate-300 dark:border-slate-700'}">ماهانه</button>
           </div>
         </div>
-        ${state.pendingActivation ? `<div class="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs text-center">⏳ درخواست ارسال شده است؛ در انتظار تایید خودکار...</div>` : ''}
+        ${state.pendingActivation ? `<div class="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-500 dark:text-amber-400 text-xs text-center">⏳ درخواست ارسال شده است؛ در انتظار تایید خودکار...</div>` : ''}
         <button id="btnRequestActivation" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">📩 ارسال درخواست فعال‌سازی</button>
       </div>
     </div>
 
-    <!-- Modal: Settings (شامل جدید، پروژه‌ها و گفتگوها، وضعیت اشتراک و تنظیمات) -->
-    <div id="modalSettings" class="modal-overlay fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
-      <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full max-h-[88vh] overflow-y-auto p-5 space-y-4 scrollbar-thin">
-        <div class="flex justify-between items-center"><h3 class="font-bold text-sm">⚙️ تنظیمات و پروژه‌ها</h3><button id="btnCloseSettings">✕</button></div>
+    <!-- Drawer: Settings (منوی کشویی تمام‌قد از بالا به پایین مثل Gemini/ChatGPT: گفتگوی جدید، پروژه‌ها، گفتگوهای قبل) -->
+    <div id="modalSettings" class="modal-overlay fixed inset-0 z-50 bg-black/50 hidden">
+      <div class="fixed inset-y-0 left-0 w-[82%] max-w-sm bg-white dark:bg-[#111827] border-r border-slate-200 dark:border-slate-800 h-full flex flex-col shadow-2xl">
+        <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <span class="font-bold text-base">EADchat</span>
+          <button id="btnCloseSettings" class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">✕</button>
+        </div>
 
-        <!-- بخش جدید: پروژه و گفتگوها منتقل‌شده به ستینگ -->
-        <div class="rounded-xl bg-slate-100 dark:bg-slate-900 p-3.5 space-y-2.5 text-xs">
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-slate-300">پروژه‌ها و گفتگوها</span>
-            <button id="btnSettingsNewChat" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium">+ گفتگوی جدید</button>
-          </div>
-          <div class="max-h-44 overflow-y-auto space-y-1 scrollbar-thin">
-            ${state.chats.map(c => `
+        <div class="p-3 space-y-2 border-b border-slate-200 dark:border-slate-800">
+          <input id="chatSearchInp" type="search" value="${String(chatSearchQuery).replace(/"/g, '&quot;')}" placeholder="🔍 جستجو در گفتگوها..." class="w-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs focus:outline-none" />
+
+          <button id="btnSettingsNewChat" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">
+            <span>✏️</span>
+            <span>گفتگوی جدید</span>
+          </button>
+
+          <button id="btnSettingsProjects" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 text-sm font-medium">
+            <span class="flex items-center gap-2.5"><span>📁</span><span>پروژه‌ها</span></span>
+            <span class="text-xs text-slate-400">${showProjectsSection ? '▴' : '▾'}</span>
+          </button>
+
+          ${showProjectsSection ? `
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2">
+              <div class="flex gap-1.5">
+                <input id="newProjectInp" type="text" placeholder="نام پروژه جدید..." class="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none" />
+                <button id="btnAddProject" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs">+</button>
+              </div>
+              <div class="space-y-1 max-h-32 overflow-y-auto scrollbar-thin">
+                <button data-proj-id="" class="proj-filter-btn w-full text-right px-2.5 py-1.5 rounded-lg text-xs ${!activeProjectFilter ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">همه گفتگوها</button>
+                ${state.projects.map(p => `
+                  <button data-proj-id="${p.id}" class="proj-filter-btn w-full text-right px-2.5 py-1.5 rounded-lg text-xs truncate ${activeProjectFilter === p.id ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">📁 ${String(p.name).replace(/</g, '&lt;')}</button>
+                `).join('')}
+              </div>
+            </div>` : ''}
+        </div>
+
+        <div class="px-4 pt-3 pb-1 text-[11px] font-medium text-slate-400">گفتگوهای قبل</div>
+        <div class="flex-1 overflow-y-auto px-3 pb-4 space-y-1 scrollbar-thin">
+          ${visibleChats.length === 0 ? '<div class="text-center text-xs text-slate-400 py-8">گفتگویی یافت نشد</div>' :
+            visibleChats.map(c => `
               <div class="flex items-center gap-1">
-                <div data-cid="${c.id}" class="chat-item flex-1 px-2.5 py-2 rounded-lg text-xs cursor-pointer truncate ${c.id === chat.id ? 'bg-indigo-500/20 text-indigo-400 font-medium' : 'hover:bg-slate-200 dark:hover:bg-slate-800'}">${String(c.title).replace(/</g,'&lt;')}</div>
-                ${state.chats.length > 1 ? `<button data-del-cid="${c.id}" class="del-chat-btn opacity-70 hover:opacity-100 px-1.5 py-1 text-[11px] text-rose-400" title="حذف">🗑</button>` : ''}
+                <div data-cid="${c.id}" class="chat-item flex-1 px-3 py-2.5 rounded-xl text-xs cursor-pointer truncate ${c.id === chat.id ? 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 font-medium' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}">${String(c.title).replace(/</g,'&lt;')}</div>
+                ${state.chats.length > 1 ? `<button data-del-cid="${c.id}" class="del-chat-btn opacity-70 hover:opacity-100 px-2 py-1.5 text-xs text-rose-400" title="حذف">🗑</button>` : ''}
               </div>`).join('')}
-          </div>
         </div>
-
-        <div class="rounded-xl bg-slate-100 dark:bg-slate-900 p-3.5 space-y-3 text-xs">
-          <div class="flex justify-between items-center">
-            <span>طرح فعال:</span>
-            <span class="font-bold text-indigo-400">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span>
-          </div>
-          <div>
-            <div class="flex justify-between mb-1"><span>باقی‌مانده کل:</span><span class="font-mono font-bold text-indigo-400">${stats.totalRemainingPct.toFixed(1)}%</span></div>
-            ${renderCreditBarHtml(stats.totalRemainingPct, 'bg-indigo-500')}
-          </div>
-        </div>
-
-        <div class="flex items-center justify-between p-3 rounded-xl bg-slate-100 dark:bg-slate-900 text-xs">
-          <span>حالت نمایش صفحه:</span>
-          <button id="btnTheme" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-medium">${state.theme === 'dark' ? '🌙 تاریک (تغییر به روشن)' : '☀️ روشن (تغییر به تاریک)'}</button>
-        </div>
-
-        <div class="flex items-center justify-between p-3 rounded-xl bg-slate-100 dark:bg-slate-900 text-xs">
-          <span class="ltr font-mono text-[11px] text-slate-400">ID: ${deviceId}</span>
-          <button id="btnCopyUserId" class="px-3 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-[11px]">📋 کپی شناسه</button>
-        </div>
-
-        ${state.masterUnlocked ? `
-        <div class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1">
-          <div class="font-bold text-amber-400">گزارش مخفی سازنده (Master)</div>
-          <div class="flex justify-between"><span>اعتبار باقی‌مانده:</span><span class="font-mono">$${stats.remUsd.toFixed(4)} / $${stats.totalUsd.toFixed(2)}</span></div>
-          <div class="flex justify-between"><span>هزینه کل مصرف‌شده:</span><span class="font-mono">$${state.totalSpentUsd.toFixed(5)}</span></div>
-        </div>` : ''}
-
-        <div id="masterUnlockBox" class="hidden space-y-2 pt-2 border-t border-slate-800">
-          <input id="masterSecretInp" type="password" placeholder="رمز سازنده" class="w-full ltr bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs" />
-          <button id="btnMasterUnlock" class="w-full py-1.5 rounded-lg bg-amber-600 text-white text-xs">ورود به حالت مستر</button>
-        </div>
-        <div id="versionTap" class="text-center text-[10px] text-slate-500 cursor-pointer select-none">EADchat v2.5</div>
       </div>
     </div>
 
@@ -675,8 +680,8 @@ function render() {
           ${filteredLogs.length === 0 ? '<p class="text-slate-400 text-center py-4">در این بازه زمانی درخواستی ثبت نشده است.</p>' :
             filteredLogs.map(l => `
               <div class="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-900 flex items-center justify-between gap-2">
-                <div class="truncate"><span class="font-mono text-indigo-400">${l.model}</span><div class="text-[10px] text-slate-400">${l.date} • ${l.time}</div></div>
-                <div class="font-mono text-[10px] ltr shrink-0">In: ${l.in} | Out: ${l.out}${state.masterUnlocked ? ` ($${(l.costUsd || 0).toFixed(5)})` : ''}</div>
+                <div class="truncate"><span class="font-mono text-indigo-500 dark:text-indigo-400">${l.model}</span><div class="text-[10px] text-slate-400">${l.date} • ${l.time}</div></div>
+                <div class="font-mono text-[10px] ltr shrink-0">In: ${l.in} | Out: ${l.out}</div>
               </div>`).join('')}
         </div>
       </div>
@@ -689,14 +694,19 @@ function render() {
     document.querySelectorAll('.msg-ai').forEach(el => {
       try {
         window.renderMathInElement(el, {
-          delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
+          delimiters: [
+            { left: '$$', right: '$$', display: true },
+            { left: '\\[', right: '\\]', display: true },
+            { left: '$', right: '$', display: false },
+            { left: '\\(', right: '\\)', display: false },
+          ],
           throwOnError: false,
         });
       } catch (e) {}
     });
   }
 
-  // Render Chart.js charts
+  // Render Chart.js charts روی پس‌زمینه سفید
   if (typeof window.Chart === 'function') {
     pendingCharts.forEach(c => {
       const canvas = document.getElementById(c.id);
@@ -710,10 +720,24 @@ function render() {
             ...ds,
           }));
         }
+        const opts = Object.assign({
+          responsive: true,
+          maintainAspectRatio: false,
+        }, cfg.options || {});
+        opts.plugins = opts.plugins || {};
+        opts.plugins.legend = Object.assign({ labels: { color: '#1e293b' } }, opts.plugins.legend || {});
+        if (opts.plugins.title) {
+          opts.plugins.title = Object.assign({ color: '#0f172a' }, opts.plugins.title);
+        }
+        if ((cfg.type || 'bar') !== 'pie' && (cfg.type || 'bar') !== 'doughnut') {
+          opts.scales = opts.scales || {};
+          opts.scales.x = Object.assign({ ticks: { color: '#334155' }, grid: { color: 'rgba(15,23,42,0.08)' } }, opts.scales.x || {});
+          opts.scales.y = Object.assign({ ticks: { color: '#334155' }, grid: { color: 'rgba(15,23,42,0.08)' } }, opts.scales.y || {});
+        }
         new window.Chart(canvas.getContext('2d'), {
           type: cfg.type || 'bar',
           data: cfg.data,
-          options: Object.assign({ responsive: true, maintainAspectRatio: false }, cfg.options || {}),
+          options: opts,
         });
       } catch (e) {}
     });
@@ -722,8 +746,20 @@ function render() {
   const msgList = document.getElementById('msgList');
   msgList.scrollTop = msgList.scrollHeight;
 
-  const openModal = (id) => { const m = document.getElementById(id); if (m) { m.classList.remove('hidden'); m.classList.add('flex'); } };
-  const closeModal = (id) => { const m = document.getElementById(id); if (m) { m.classList.add('hidden'); m.classList.remove('flex'); } };
+  const openModal = (id) => {
+    const m = document.getElementById(id);
+    if (m) {
+      m.classList.remove('hidden');
+      if (id !== 'modalSettings') m.classList.add('flex');
+    }
+  };
+  const closeModal = (id) => {
+    const m = document.getElementById(id);
+    if (m) {
+      m.classList.add('hidden');
+      m.classList.remove('flex');
+    }
+  };
 
   const openSidebar = () => {
     document.getElementById('sidebar').classList.remove('translate-x-full');
@@ -738,14 +774,13 @@ function render() {
   document.getElementById('btnCloseSidebar').onclick = closeSidebar;
   document.getElementById('sidebarBackdrop').onclick = closeSidebar;
 
-  // بستن تمام مودال‌ها با لمس یا کلیک بیرون از کادر منو
+  // بستن تمام منوها و پنجره‌ها با لمس بیرون از کادر
   document.querySelectorAll('.modal-overlay').forEach(overlay => {
     overlay.onclick = (e) => {
       if (e.target === overlay) closeModal(overlay.id);
     };
   });
 
-  document.getElementById('btnTheme').onclick = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; saveState(); render(); openModal('modalSettings'); };
   document.getElementById('btnThemeSidebar').onclick = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; saveState(); render(); };
 
   document.getElementById('btnToggleSearch').onclick = () => {
@@ -765,13 +800,16 @@ function render() {
     closeSidebar();
     closeModal('modalSettings');
     if (chat && chat.messages.length === 0) {
+      if (activeProjectFilter) chat.projectId = activeProjectFilter;
       document.getElementById('chatInput').focus();
       return;
     }
     const existingEmpty = state.chats.find(c => c.messages.length === 0);
-    if (existingEmpty) state.activeChatId = existingEmpty.id;
-    else {
-      const nc = { id: 'c_' + Date.now(), title: 'گفتگوی جدید', messages: [] };
+    if (existingEmpty) {
+      if (activeProjectFilter) existingEmpty.projectId = activeProjectFilter;
+      state.activeChatId = existingEmpty.id;
+    } else {
+      const nc = { id: 'c_' + Date.now(), title: 'گفتگوی جدید', messages: [], projectId: activeProjectFilter || '' };
       state.chats.unshift(nc); state.activeChatId = nc.id;
     }
     saveState(); render();
@@ -780,6 +818,38 @@ function render() {
   document.getElementById('btnHeaderNewChat').onclick = startNewChat;
   document.getElementById('btnSettingsNewChat').onclick = startNewChat;
   document.getElementById('btnExportPdf').onclick = () => exportChatAsPdf(chat);
+
+  document.getElementById('btnSettingsProjects').onclick = () => {
+    showProjectsSection = !showProjectsSection;
+    render();
+    openModal('modalSettings');
+  };
+
+  const btnAddProj = document.getElementById('btnAddProject');
+  if (btnAddProj) {
+    btnAddProj.onclick = () => {
+      const name = document.getElementById('newProjectInp').value.trim();
+      if (!name) return;
+      const pid = 'p_' + Date.now();
+      state.projects.unshift({ id: pid, name });
+      activeProjectFilter = pid;
+      saveState(); render(); openModal('modalSettings');
+    };
+  }
+  document.querySelectorAll('.proj-filter-btn').forEach(btn => {
+    btn.onclick = () => {
+      activeProjectFilter = btn.dataset.projId || '';
+      render(); openModal('modalSettings');
+    };
+  });
+
+  document.getElementById('chatSearchInp').oninput = (e) => {
+    chatSearchQuery = e.target.value;
+    render();
+    openModal('modalSettings');
+    const inp = document.getElementById('chatSearchInp');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  };
 
   document.querySelectorAll('.chat-item').forEach(el => {
     el.onclick = () => {
@@ -867,22 +937,11 @@ function render() {
 
   document.getElementById('btnOpenSettingsHeader').onclick = () => openModal('modalSettings');
   document.getElementById('btnCloseSettings').onclick = () => closeModal('modalSettings');
-  document.getElementById('btnCopyUserId').onclick = () => copyToClipboard(deviceId, 'شناسه شما کپی شد!');
 
   document.getElementById('btnOpenLogs').onclick = () => { closeSidebar(); openModal('modalLogs'); };
   document.getElementById('btnCloseLogs').onclick = () => closeModal('modalLogs');
   document.getElementById('logStartInp').onchange = (e) => { logStartDate = e.target.value; render(); openModal('modalLogs'); };
   document.getElementById('logEndInp').onchange = (e) => { logEndDate = e.target.value; render(); openModal('modalLogs'); };
-
-  document.getElementById('versionTap').onclick = () => {
-    masterTapCount += 1;
-    if (masterTapCount >= 5) document.getElementById('masterUnlockBox').classList.remove('hidden');
-  };
-  document.getElementById('btnMasterUnlock').onclick = () => {
-    if (document.getElementById('masterSecretInp').value === ADMIN_SECRET) {
-      state.masterUnlocked = true; saveState(); render(); openModal('modalSettings'); showToast('حالت مستر فعال شد');
-    } else { showToast('رمز اشتباه است'); }
-  };
 
   document.getElementById('btnAttach').onclick = () => document.getElementById('fileInput').click();
   document.getElementById('fileInput').onchange = async (e) => {
@@ -942,7 +1001,7 @@ function render() {
     setStatus('در حال دریافت پاسخ...');
     const sysPrompt = {
       role: 'system',
-      content: 'همیشه فرمول‌ها و معادلات ریاضی را با LaTeX ($...$ و $$...$$) بنویس. هر وقت نمودار یا مقایسه عددی لازم بود، یک بلوک کد با زبان chartjs و JSON معتبر Chart.js (شامل type, data.labels, data.datasets با رنگ‌های متنوع) بنویس تا گرافیکی نمایش داده شود.' +
+      content: 'همیشه فرمول‌ها و معادلات ریاضی را با LaTeX ($...$ و $$...$$) بنویس. هر وقت نمودار یا مقایسه عددی لازم بود، یک بلوک کد با زبان chartjs و JSON معتبر Chart.js (شامل type, data.labels, data.datasets با رنگ‌های واضح روی پس‌زمینه سفید) بنویس تا گرافیکی نمایش داده شود.' +
         (liveSearchContext ? `\n\nنتایج جستجوی زنده وب برای پاسخ دقیق و به‌روز:\n${liveSearchContext}` : ''),
     };
 

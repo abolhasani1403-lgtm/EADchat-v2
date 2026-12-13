@@ -34,6 +34,10 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          if [ -d "assets/android-icons" ]; then
+            rm -rf android/app/src/main/res/mipmap-anydpi-v26
+            cp -r assets/android-icons/* android/app/src/main/res/
+          fi
 
       - name: Build Debug APK
         working-directory: android
