@@ -480,12 +480,17 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
     });
   }
   if (audioData) {
-    const rawSrc = audioData.startsWith('data:') || audioData.startsWith('http') ? audioData : `data:audio/wav;base64,${audioData}`;
+    const rawSrc = audioData.startsWith('data:') || audioData.startsWith('http') ? audioData : `data:audio/mpeg;base64,${audioData}`;
     const playSrc = getPlayableAudioSrc(rawSrc);
+    const isMp3 = rawSrc.includes('audio/mpeg') || rawSrc.includes('.mp3');
+    const approxKb = rawSrc.startsWith('data:') ? Math.max(1, Math.round((rawSrc.split(',')[1]?.length || 0) * 0.75 / 1024)) : 0;
     mediaHtml += `
       <div class="mt-2 space-y-1.5">
         <div class="ltr"><audio controls preload="auto" src="${playSrc}" class="w-full"></audio></div>
-        <button type="button" data-audio-src="${rawSrc}" class="save-audio-btn no-print px-3 py-1.5 rounded-xl bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-600 dark:text-indigo-400 text-[11px] font-medium inline-flex items-center gap-1.5">⬇️ ذخیره فایل صوتی</button>
+        <div class="flex items-center gap-2">
+          <button type="button" data-audio-src="${rawSrc}" class="save-audio-btn no-print px-3 py-1.5 rounded-xl bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-600 dark:text-indigo-400 text-[11px] font-medium inline-flex items-center gap-1.5">⬇️ ذخیره فایل صوتی (${isMp3 ? 'MP3' : 'WAV'})</button>
+          ${approxKb ? `<span class="text-[10px] text-slate-400 font-mono">${approxKb} KB</span>` : ''}
+        </div>
       </div>`;
   }
   return s + mediaHtml;
@@ -544,6 +549,35 @@ function pcmBytesToWavBytes(pcmBytes, sampleRate = 24000, channels = 1, bitsPerS
   return wav;
 }
 
+function pcmBytesToMp3Bytes(pcmBytes, sampleRate = 24000) {
+  if (!window.lamejs || typeof window.lamejs.Mp3Encoder !== 'function') return null;
+  try {
+    const encoder = new window.lamejs.Mp3Encoder(1, sampleRate, 128);
+    const sampleCount = Math.floor(pcmBytes.length / 2);
+    const samples = new Int16Array(pcmBytes.buffer, pcmBytes.byteOffset, sampleCount);
+    const mp3Chunks = [];
+    const blockSize = 1152;
+    for (let i = 0; i < samples.length; i += blockSize) {
+      const slice = samples.subarray(i, i + blockSize);
+      const buf = encoder.encodeBuffer(slice);
+      if (buf && buf.length > 0) mp3Chunks.push(new Uint8Array(buf));
+    }
+    const endBuf = encoder.flush();
+    if (endBuf && endBuf.length > 0) mp3Chunks.push(new Uint8Array(endBuf));
+    const totalLen = mp3Chunks.reduce((s, c) => s + c.length, 0);
+    if (totalLen === 0) return null;
+    const out = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const c of mp3Chunks) {
+      out.set(c, offset);
+      offset += c.length;
+    }
+    return out;
+  } catch (e) {
+    return null;
+  }
+}
+
 function isHtmlOrJsonBytes(bytes) {
   let i = 0;
   while (i < bytes.length && i < 32 && (bytes[i] === 0x20 || bytes[i] === 0x0a || bytes[i] === 0x0d || bytes[i] === 0x09)) i++;
@@ -558,21 +592,26 @@ function normalizeAudioToPlayableDataUrl(bytes, mimeType = '') {
   const isId3 = bytes.length > 4 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33;
   const isMp3Sync = bytes.length > 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0;
   const isOgg = bytes.length > 4 && bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53;
-  const isWebm = bytes.length > 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
-  const isMp4 = bytes.length > 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
 
-  if (isRiff) return `data:audio/wav;base64,${uint8ToBase64(bytes)}`;
-  if (isId3 || isMp3Sync) return `data:audio/mpeg;base64,${uint8ToBase64(bytes)}`;
-  if (isOgg) return `data:audio/ogg;base64,${uint8ToBase64(bytes)}`;
-  if (isWebm) return `data:audio/webm;base64,${uint8ToBase64(bytes)}`;
-  if (isMp4) return `data:audio/mp4;base64,${uint8ToBase64(bytes)}`;
-
-  if (mt.includes('audio/') && !mt.includes('l16') && !mt.includes('pcm')) {
-    return `data:${mt.split(';')[0]};base64,${uint8ToBase64(bytes)}`;
+  if (isId3 || isMp3Sync || mt.includes('mpeg') || mt.includes('mp3')) {
+    return `data:audio/mpeg;base64,${uint8ToBase64(bytes)}`;
   }
+  if (isRiff) {
+    // اگر WAV بود و lamejs موجود بود، به MP3 تبدیل کن
+    if (bytes.length > 44) {
+      const mp3 = pcmBytesToMp3Bytes(bytes.subarray(44), 24000);
+      if (mp3) return `data:audio/mpeg;base64,${uint8ToBase64(mp3)}`;
+    }
+    return `data:audio/wav;base64,${uint8ToBase64(bytes)}`;
+  }
+  if (isOgg) return `data:audio/ogg;base64,${uint8ToBase64(bytes)}`;
 
   const rateMatch = mt.match(/rate=(\d+)/);
   const rate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+  const mp3Bytes = pcmBytesToMp3Bytes(bytes, rate);
+  if (mp3Bytes) {
+    return `data:audio/mpeg;base64,${uint8ToBase64(mp3Bytes)}`;
+  }
   const wavBytes = pcmBytesToWavBytes(bytes, rate);
   return `data:audio/wav;base64,${uint8ToBase64(wavBytes)}`;
 }
@@ -1461,7 +1500,7 @@ function render() {
   document.querySelectorAll('.save-audio-btn').forEach(btn => {
     btn.onclick = () => {
       const srcUrl = btn.dataset.audioSrc;
-      if (srcUrl) saveBinaryDataUrl(srcUrl, `EADchat-audio-${Date.now()}.wav`, 'audio/wav');
+      if (srcUrl) saveBinaryDataUrl(srcUrl, `EADchat-audio-${Date.now()}.mp3`, 'audio/mpeg');
     };
   });
 
@@ -1820,7 +1859,7 @@ function render() {
             const r = await fetchWithTimeoutAndRetry('https://api.gapgpt.app/v1/audio/speech', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
-              body: JSON.stringify({ model: tm, input: text || 'سلام', voice: 'Kore', response_format: 'wav' }),
+              body: JSON.stringify({ model: tm, input: text || 'سلام', voice: 'Kore', response_format: 'mp3' }),
             }, sig);
             if (r.ok) {
               const ct = (r.headers.get('content-type') || '').toLowerCase();
@@ -1881,7 +1920,7 @@ function render() {
             body: JSON.stringify({
               model: state.selectedModel,
               modalities: ['text', 'audio'],
-              audio: { voice: 'Kore', format: 'wav' },
+              audio: { voice: 'Kore', format: 'mp3' },
               messages: [{ role: 'user', content: text || 'سلام' }],
             }),
           }, sig);
