@@ -481,7 +481,11 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
   }
   if (audioData) {
     const src = audioData.startsWith('data:') || audioData.startsWith('http') ? audioData : `data:audio/wav;base64,${audioData}`;
-    mediaHtml += `<div class="mt-2 ltr"><audio controls src="${src}" class="w-full"></audio></div>`;
+    mediaHtml += `
+      <div class="mt-2 space-y-1.5">
+        <div class="ltr"><audio controls preload="metadata" src="${src}" class="w-full"></audio></div>
+        <button type="button" data-audio-src="${src}" class="save-audio-btn no-print px-3 py-1.5 rounded-xl bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-600 dark:text-indigo-400 text-[11px] font-medium inline-flex items-center gap-1.5">⬇️ ذخیره فایل صوتی</button>
+      </div>`;
   }
   return s + mediaHtml;
 }
@@ -496,6 +500,124 @@ function blobToBase64(blob) {
     reader.onerror = reject;
     reader.readAsDataURL(blob);
   });
+}
+
+function uint8ToBase64(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function base64ToUint8(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function pcmBytesToWavBytes(pcmBytes, sampleRate = 24000, channels = 1, bitsPerSample = 16) {
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  const byteRate = sampleRate * channels * (bitsPerSample / 8);
+  const blockAlign = channels * (bitsPerSample / 8);
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + pcmBytes.length, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeStr(36, 'data');
+  view.setUint32(40, pcmBytes.length, true);
+  const wav = new Uint8Array(44 + pcmBytes.length);
+  wav.set(new Uint8Array(header), 0);
+  wav.set(pcmBytes, 44);
+  return wav;
+}
+
+function normalizeAudioToPlayableDataUrl(bytes, mimeType = '') {
+  const mt = String(mimeType || '').toLowerCase();
+  // بررسی هدرهای استاندارد WAV / MP3 / OGG / FLAC
+  const isRiff = bytes.length > 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
+  const isId3 = bytes.length > 4 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33;
+  const isMp3Sync = bytes.length > 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0;
+  const isOgg = bytes.length > 4 && bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53;
+
+  if (mt.includes('l16') || mt.includes('pcm') || (!isRiff && !isId3 && !isMp3Sync && !isOgg)) {
+    const rateMatch = mt.match(/rate=(\d+)/);
+    const rate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+    const wavBytes = pcmBytesToWavBytes(bytes, rate);
+    return `data:audio/wav;base64,${uint8ToBase64(wavBytes)}`;
+  }
+  const cleanMime = isRiff ? 'audio/wav' : (isOgg ? 'audio/ogg' : (mt.split(';')[0] || 'audio/mpeg'));
+  return `data:${cleanMime};base64,${uint8ToBase64(bytes)}`;
+}
+
+async function saveBinaryDataUrl(dataUrl, defaultName, mimeType = 'audio/wav') {
+  try {
+    let blob;
+    if (dataUrl.startsWith('http')) {
+      const r = await fetch(dataUrl);
+      blob = await r.blob();
+    } else {
+      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      blob = new Blob([base64ToUint8(b64)], { type: mimeType });
+    }
+
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        const ext = defaultName.includes('.') ? '.' + defaultName.split('.').pop() : '.wav';
+        const handle = await window.showSaveFilePicker({
+          suggestedName: defaultName,
+          types: [{ description: 'File', accept: { [mimeType]: [ext] } }],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        showToast('فایل ذخیره شد.');
+        return;
+      } catch (e) {
+        if (e?.name === 'AbortError') return;
+      }
+    }
+
+    const capPlugins = window.Capacitor?.Plugins || {};
+    if (capPlugins.Filesystem && capPlugins.Share) {
+      const base64Data = await blobToBase64(blob);
+      const written = await capPlugins.Filesystem.writeFile({
+        path: defaultName,
+        data: base64Data,
+        directory: 'CACHE',
+      });
+      await capPlugins.Share.share({
+        title: defaultName,
+        url: written.uri,
+        dialogTitle: 'ذخیره یا اشتراک‌گذاری فایل',
+      });
+      showToast('منوی ذخیره فایل باز شد.');
+      return;
+    }
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = defaultName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    showToast('فایل دانلود شد.');
+  } catch (e) {
+    showToast('خطا در ذخیره فایل');
+  }
 }
 
 function renderTextToPdfBlobFallback(title, rawText) {
@@ -1278,6 +1400,13 @@ function render() {
     saveState(); render();
   };
 
+  document.querySelectorAll('.save-audio-btn').forEach(btn => {
+    btn.onclick = () => {
+      const srcUrl = btn.dataset.audioSrc;
+      if (srcUrl) saveBinaryDataUrl(srcUrl, `EADchat-audio-${Date.now()}.wav`, 'audio/wav');
+    };
+  });
+
   document.querySelectorAll('.copy-msg-btn').forEach(btn => {
     btn.onclick = () => {
       const m = chat.messages[Number(btn.dataset.idx)];
@@ -1633,19 +1762,29 @@ function render() {
             const r = await fetchWithTimeoutAndRetry('https://api.gapgpt.app/v1/audio/speech', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
-              body: JSON.stringify({ model: tm, input: text || 'سلام', voice: 'Kore' }),
+              body: JSON.stringify({ model: tm, input: text || 'سلام', voice: 'Kore', response_format: 'wav' }),
             }, sig);
             if (r.ok) {
-              const blob = await r.blob();
-              if (sig.aborted) throw new DOMException('Aborted', 'AbortError');
-              audioDataUrl = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+              const ct = (r.headers.get('content-type') || '').toLowerCase();
+              if (ct.includes('application/json')) {
+                const j = await r.json();
+                const b64 = j?.data || j?.audio?.data || j?.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData?.data;
+                if (b64) audioDataUrl = normalizeAudioToPlayableDataUrl(base64ToUint8(b64), 'audio/L16;rate=24000');
+                else if (j?.url) audioDataUrl = j.url;
+              } else {
+                const buf = new Uint8Array(await r.arrayBuffer());
+                if (sig.aborted) throw new DOMException('Aborted', 'AbortError');
+                if (buf.length > 200) {
+                  audioDataUrl = normalizeAudioToPlayableDataUrl(buf, ct);
+                }
+              }
             }
           } catch (e) {
             if (sig.aborted || e?.name === 'AbortError') throw e;
           }
         }
 
-        // مسیر ۲: مسیر بومی Gemini v1beta با هدر x-goog-api-key و Authorization
+        // مسیر ۲: مسیر بومی Gemini v1beta با تبدیل خودکار PCM به WAV قابل پخش
         for (const tm of ttsCandidates) {
           if (audioDataUrl || sig.aborted) break;
           try {
@@ -1668,7 +1807,7 @@ function render() {
               const nativeJson = await nativeRes.json();
               const inlineData = nativeJson?.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData;
               if (inlineData?.data) {
-                audioDataUrl = `data:${inlineData.mimeType || 'audio/wav'};base64,${inlineData.data}`;
+                audioDataUrl = normalizeAudioToPlayableDataUrl(base64ToUint8(inlineData.data), inlineData.mimeType || 'audio/L16;rate=24000');
               }
             }
           } catch (e) {
@@ -1691,7 +1830,7 @@ function render() {
           if (chatAudioRes.ok) {
             const cj = await chatAudioRes.json();
             const aObj = cj?.choices?.[0]?.message?.audio;
-            if (aObj?.data) audioDataUrl = `data:audio/wav;base64,${aObj.data}`;
+            if (aObj?.data) audioDataUrl = normalizeAudioToPlayableDataUrl(base64ToUint8(aObj.data), 'audio/L16;rate=24000');
             else if (aObj?.url) audioDataUrl = aObj.url;
           } else {
             throw new Error(`مدل صوتی جمنای در این مسیر پاسخ نداد (HTTP ${chatAudioRes.status})`);
