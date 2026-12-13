@@ -42,9 +42,13 @@ jobs:
       - name: Build Debug APK
         working-directory: android
         run: |
-          sed -i "s|mavenCentral()|maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }\n        mavenCentral()|g" build.gradle
+          for gf in build.gradle ../node_modules/@capacitor/android/capacitor/build.gradle; do
+            if [ -f "$gf" ]; then
+              sed -i "s|mavenCentral()|mavenCentral()\n        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }\n        maven { url 'https://repo1.maven.org/maven2/' }|g" "$gf"
+            fi
+          done
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --max-workers=2
+          ./gradlew assembleDebug --no-daemon --max-workers=2 || ./gradlew assembleDebug --no-daemon --max-workers=2 --refresh-dependencies
 
       - name: Upload EADchat APK
         uses: actions/upload-artifact@v4
