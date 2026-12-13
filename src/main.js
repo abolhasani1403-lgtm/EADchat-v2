@@ -1,38 +1,12 @@
 import { Device } from '@capacitor/device';
 import {
-  PLANS, PLAN_ORDER, MODELS_LOCKED, ADMIN_SECRET, ENCRYPTED_KEY,
-  DEFAULT_PRICE_PER_1M, MODEL_PRICING_PER_1M, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
+  PLANS, PLAN_ORDER, MODELS_LOCKED, DEFAULT_MODEL, COST_MARKUP,
+  ADMIN_SECRET, ENCRYPTED_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
+  lookupRate,
 } from './config/plans.js';
 
-const STORAGE_KEY = 'eadchat_app_state_v5';
-
-function sha256(ascii) {
-  function rr(v, a) { return (v >>> a) | (v << (32 - a)); }
-  const pow = Math.pow, max = pow(2, 32), words = [], len = ascii.length * 8;
-  let hash = sha256.h || [], k = sha256.k || [], pc = k.length, comp = {}, i, j, res = '';
-  for (let c = 2; pc < 64; c++) {
-    if (!comp[c]) {
-      for (i = 0; i < 313; i += c) comp[i] = c;
-      hash[pc] = (pow(c, .5) * max) | 0; k[pc++] = (pow(c, 1 / 3) * max) | 0;
-    }
-  }
-  sha256.h = hash; sha256.k = k; ascii += '\x80';
-  while (ascii.length % 64 - 56) ascii += '\x00';
-  for (i = 0; i < ascii.length; i++) { j = ascii.charCodeAt(i); words[i >> 2] |= j << ((3 - i) % 4) * 8; }
-  words[words.length] = (len / max) | 0; words[words.length] = len;
-  for (j = 0; j < words.length;) {
-    const w = words.slice(j, j += 16), old = hash; hash = hash.slice(0, 8);
-    for (i = 0; i < 64; i++) {
-      const w15 = w[i - 15], w2 = w[i - 2], a = hash[0], e = hash[4];
-      const t1 = hash[7] + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i] + (w[i] = i < 16 ? w[i] : (w[i - 16] + (rr(w15, 7) ^ rr(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rr(w2, 17) ^ rr(w2, 19) ^ (w2 >>> 10))) | 0);
-      const t2 = (rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
-      hash = [(t1 + t2) | 0].concat(hash); hash[4] = (hash[4] + t1) | 0;
-    }
-    for (i = 0; i < 8; i++) hash[i] = (hash[i] + old[i]) | 0;
-  }
-  for (i = 0; i < 8; i++) for (j = 3; j + 1; j--) { const b = (hash[i] >> (j * 8)) & 255; res += (b < 16 ? '0' : '') + b.toString(16); }
-  return res;
-}
+const STORAGE_KEY = 'eadchat_app_state_v6';
+const LEGACY_STORAGE_KEY = 'eadchat_app_state_v5';
 
 function getApiKey() {
   if (!Array.isArray(ENCRYPTED_KEY) || ENCRYPTED_KEY.length === 0) return '';
@@ -48,6 +22,16 @@ function getModelsForPlan(planKey) {
     if (p && Array.isArray(p.models)) p.models.forEach(m => set.add(m));
   }
   return Array.from(set);
+}
+
+function getAllModelsWithTiers() {
+  const list = [];
+  PLAN_ORDER.forEach((pk) => {
+    const p = PLANS[pk];
+    if (!p) return;
+    (p.models || []).forEach((m) => list.push({ model: m, planKey: pk, planName: p.name }));
+  });
+  return list;
 }
 
 function copyToClipboard(txt, toastMsg = 'کپی شد!') {
@@ -74,45 +58,152 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('opacity-0');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('opacity-0'), 2200);
+  toastTimer = setTimeout(() => el.classList.add('opacity-0'), 2400);
 }
 
-async function sendTelegramMessage(text) {
-  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return;
+let statusText = '';
+let statusTimer = null;
+function setStatus(msg, autoClearMs = 0) {
+  statusText = msg || '';
+  const el = document.getElementById('eadStatusBar');
+  if (el) {
+    el.textContent = statusText;
+    el.classList.toggle('hidden', !statusText);
+  }
+  clearTimeout(statusTimer);
+  if (statusText && autoClearMs > 0) {
+    statusTimer = setTimeout(() => {
+      statusText = '';
+      const bar = document.getElementById('eadStatusBar');
+      if (bar) { bar.textContent = ''; bar.classList.add('hidden'); }
+    }, autoClearMs);
+  }
+}
+
+async function sendTelegramMessage(text, replyMarkup = null) {
+  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return false;
   try {
-    await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    const payload = { chat_id: TELEGRAM_CHAT_ID, text };
+    if (replyMarkup) payload.reply_markup = replyMarkup;
+    const r = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: TELEGRAM_CHAT_ID, text }),
+      body: JSON.stringify(payload),
+    });
+    return r.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function answerCallbackQuery(callbackQueryId, text = '') {
+  if (!TELEGRAM_BOT_TOKEN || !callbackQueryId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callback_query_id: callbackQueryId, text }),
     });
   } catch (e) {}
 }
 
-async function pollMasterCommands() {
+let activationPollingTimer = null;
+async function pollTelegramUpdates() {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID || !deviceId) return;
   try {
-    const r = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?limit=15`);
+    const offsetParam = state.lastUpdateId ? `offset=${state.lastUpdateId + 1}` : 'offset=-15';
+    const r = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?${offsetParam}&limit=20`);
+    if (!r.ok) return;
     const data = await r.json();
     if (!data.ok || !Array.isArray(data.result)) return;
+
+    let stateChanged = false;
     for (const upd of data.result) {
       const uid = upd.update_id;
+      if (uid > (state.lastUpdateId || 0)) {
+        state.lastUpdateId = uid;
+        stateChanged = true;
+      }
       if (state.handledUpdateIds.includes(uid)) continue;
+
+      // 1. مدیریت دکمه‌های شیشه‌ای تلگرام برای فعال‌سازی (بدون نیاز به کد دستی)
+      if (upd.callback_query) {
+        const cb = upd.callback_query;
+        const fromChatId = String(cb.message?.chat?.id || cb.from?.id || '');
+        const cbData = String(cb.data || '');
+        if (fromChatId === String(TELEGRAM_CHAT_ID) && cbData.startsWith('ACT:')) {
+          const [, targetDev, planKey, cycle] = cbData.split(':');
+          if (targetDev === deviceId && PLANS[planKey]) {
+            state.handledUpdateIds.push(uid);
+            if (state.handledUpdateIds.length > 60) state.handledUpdateIds.shift();
+
+            state.isActivated = true;
+            state.activePlan = planKey;
+            state.planCycle = cycle === 'monthly' ? 'monthly' : 'weekly';
+            state.creditTotalUsd = PLANS[planKey].creditUsd;
+            state.creditRemainingUsd = PLANS[planKey].creditUsd;
+            state.windowSpentUsd = 0;
+            state.windowStart = Date.now();
+            state.pendingActivation = false;
+            state.selectedModel = getModelsForPlan(planKey)[0] || DEFAULT_MODEL;
+            stateChanged = true;
+
+            await answerCallbackQuery(cb.id, `طرح ${PLANS[planKey].name} فعال شد`);
+            await sendTelegramMessage(
+              `✅ اشتراک روی دستگاه فعال شد\nID: ${deviceId}\nطرح: ${PLANS[planKey].name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})`
+            );
+            showToast(`طرح ${PLANS[planKey].name} با موفقیت فعال شد!`);
+            const modalAct = document.getElementById('modalAct');
+            if (modalAct) { modalAct.classList.add('hidden'); modalAct.classList.remove('flex'); }
+          } else if (targetDev === deviceId && planKey === 'REJECT') {
+            state.handledUpdateIds.push(uid);
+            state.pendingActivation = false;
+            stateChanged = true;
+            await answerCallbackQuery(cb.id, 'درخواست رد شد');
+            showToast('درخواست فعال‌سازی تایید نشد.');
+          }
+        }
+        continue;
+      }
+
+      // 2. دستورات متنی گزارش‌گیری تلگرام
       const msg = upd.message;
       if (!msg || String(msg.chat?.id) !== String(TELEGRAM_CHAT_ID)) continue;
       const txt = (msg.text || '').trim().toUpperCase();
       if (txt === `/REPORT ${deviceId}` || txt === '/REPORT ALL') {
         state.handledUpdateIds.push(uid);
-        if (state.handledUpdateIds.length > 50) state.handledUpdateIds.shift();
-        saveState();
-        const plan = PLANS[state.activePlan] || PLANS.free;
+        if (state.handledUpdateIds.length > 60) state.handledUpdateIds.shift();
+        stateChanged = true;
+        const plan = PLANS[state.activePlan] || PLANS.base;
         const pct = getUsageStats();
-        const recent = state.tokenLogs.slice(0, 5).map(l => `- ${l.model}: In ${l.in} / Out ${l.out} ($${(l.costUsd || 0).toFixed(5)})`).join('\n') || 'ندارد';
+        const recent = state.tokenLogs.slice(0, 5).map(l => `- ${l.model}: In ${l.in} / Out ${l.out}`).join('\n') || 'ندارد';
         await sendTelegramMessage(
-          `📊 گزارش مصرف درخواستی\nDevice: ${deviceId}\nطرح: ${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})\nباقی‌مانده کل: ${pct.totalRemainingPct.toFixed(1)}% ($${Math.max(0, state.creditRemainingUsd).toFixed(4)})\nباقی‌مانده ۶ ساعته: ${pct.windowRemainingPct.toFixed(1)}%\nتوکن کل: In ${state.totalInputTokens} | Out ${state.totalOutputTokens}\nهزینه کل: $${state.totalSpentUsd.toFixed(5)}\n\nآخرین درخواست‌ها:\n${recent}`
+          `📊 گزارش مصرف\nID: ${deviceId}\nطرح: ${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})\nباقی‌مانده کل: ${pct.totalRemainingPct.toFixed(1)}%\nباقی‌مانده ۶ ساعته: ${pct.windowRemainingPct.toFixed(1)}%\nتوکن کل: In ${state.totalInputTokens} | Out ${state.totalOutputTokens}\n\nآخرین درخواست‌ها:\n${recent}`
         );
       }
     }
+    if (stateChanged) {
+      saveState();
+      render();
+    }
   } catch (e) {}
+}
+
+function startActivationPoller() {
+  clearInterval(activationPollingTimer);
+  const intervalMs = state.pendingActivation ? 5000 : 35000;
+  activationPollingTimer = setInterval(pollTelegramUpdates, intervalMs);
+}
+
+// تشخیص هوشمند نیاز به جستجوی وب
+function shouldAutoWebSearch(prompt) {
+  const q = String(prompt || '').toLowerCase();
+  const triggers = [
+    'امروز', 'الان', 'قیمت', 'اخبار', 'خبر', 'آب و هوا', 'هواشناسی',
+    'بورس', 'دلار', 'طلا', 'سکه', 'ارز', 'نتیجه بازی', 'جدیدترین', 'آخرین',
+    '۲۰۲۵', '۲۰۲۶', '2025', '2026', 'today', 'latest', 'price', 'news', 'weather',
+  ];
+  return triggers.some(t => q.includes(t));
 }
 
 async function fetchLiveWebSearch(query) {
@@ -163,10 +254,14 @@ function todayStr(offsetDays = 0) {
 
 function loadState() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      // همیشه هنگام باز شدن برنامه یک گفتگوی جدید باز باشد
+      if (parsed.activePlan === 'free') parsed.activePlan = 'base';
+      if (!PLANS[parsed.activePlan]) parsed.activePlan = 'base';
+      if (typeof parsed.isActivated !== 'boolean') {
+        parsed.isActivated = parsed.activePlan !== 'base';
+      }
       const emptyChat = (parsed.chats || []).find(c => !c.messages || c.messages.length === 0);
       if (emptyChat) {
         parsed.activeChatId = emptyChat.id;
@@ -181,17 +276,19 @@ function loadState() {
   const firstId = 'c_' + Date.now();
   return {
     theme: 'dark',
-    activePlan: 'free',
+    activePlan: 'base',
     planCycle: 'weekly',
-    creditTotalUsd: PLANS.free.creditUsd,
-    creditRemainingUsd: PLANS.free.creditUsd,
+    isActivated: false,
+    pendingActivation: false,
+    creditTotalUsd: PLANS.base.creditUsd,
+    creditRemainingUsd: PLANS.base.creditUsd,
     totalSpentUsd: 0,
     windowSpentUsd: 0,
     windowStart: Date.now(),
-    usedCodes: [],
     handledUpdateIds: [],
-    selectedModel: PLANS.free.models[0],
-    webSearchEnabled: false,
+    lastUpdateId: 0,
+    selectedModel: DEFAULT_MODEL,
+    webSearchMode: 'auto', // 'auto' | 'on' | 'off'
     totalInputTokens: 0,
     totalOutputTokens: 0,
     masterUnlocked: false,
@@ -204,21 +301,26 @@ function loadState() {
 let state = loadState();
 if (!Array.isArray(state.tokenLogs)) state.tokenLogs = [];
 if (!Array.isArray(state.handledUpdateIds)) state.handledUpdateIds = [];
+if (!state.webSearchMode) state.webSearchMode = 'auto';
+
 let deviceId = '';
 let isSending = false;
 let masterTapCount = 0;
 let chartCounter = 0;
 let logStartDate = todayStr(-1);
 let logEndDate = todayStr(0);
+let pendingAttachments = []; // { id, name, type: 'image'|'text', dataUrl, textContent, sizeLabel }
+let selectedReqPlan = 'plus';
+let selectedReqCycle = 'weekly';
 
 function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} }
 
 function getWindowCount() {
-  return state.planCycle === 'monthly' ? 120 : 28; // 30*4 = 120 شش‌ساعته، 7*4 = 28 شش‌ساعته
+  return state.planCycle === 'monthly' ? 120 : 28;
 }
 
 function getUsageStats() {
-  const totalUsd = state.creditTotalUsd || PLANS[state.activePlan]?.creditUsd || 0.2;
+  const totalUsd = Math.max(0.01, state.creditTotalUsd || PLANS[state.activePlan]?.creditUsd || 0.2);
   const remUsd = Math.max(0, state.creditRemainingUsd ?? totalUsd);
   const totalRemainingPct = Math.min(100, Math.max(0, (remUsd / totalUsd) * 100));
 
@@ -239,18 +341,34 @@ function checkWindowAndPlan() {
     state.windowSpentUsd = 0;
     state.windowStart = Date.now();
   }
-  if (state.activePlan !== 'free' && (state.creditRemainingUsd ?? 0) <= 0) {
-    state.activePlan = 'free';
+  if (state.activePlan !== 'base' && (state.creditRemainingUsd ?? 0) <= 0) {
+    state.activePlan = 'base';
     state.planCycle = 'weekly';
-    state.creditTotalUsd = PLANS.free.creditUsd;
+    state.isActivated = false;
+    state.creditTotalUsd = PLANS.base.creditUsd;
     state.creditRemainingUsd = 0;
   }
-  const allowed = getModelsForPlan(state.activePlan);
-  if (!allowed.includes(state.selectedModel)) state.selectedModel = allowed[0];
+  // قفل پیش از فعال‌سازی روی مدل پیش‌فرض
+  if (!state.isActivated) {
+    state.selectedModel = DEFAULT_MODEL;
+  } else {
+    const allowed = getModelsForPlan(state.activePlan);
+    if (!allowed.includes(state.selectedModel)) state.selectedModel = allowed[0] || DEFAULT_MODEL;
+  }
   saveState();
 }
 
-function formatContentHtml(text, images = [], audioData = null, pendingCharts = []) {
+function renderCreditBarHtml(pct, colorClass = 'bg-indigo-500') {
+  const clamped = Math.min(100, Math.max(0, pct));
+  const empty = 100 - clamped;
+  return `
+    <div class="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex border border-slate-300/50 dark:border-slate-700/60">
+      <div class="h-full ${colorClass} transition-all duration-300" style="width:${clamped.toFixed(1)}%"></div>
+      <div class="h-full bg-transparent" style="width:${empty.toFixed(1)}%"></div>
+    </div>`;
+}
+
+function formatContentHtml(text, images = [], audioData = null, pendingCharts = [], attachments = []) {
   let s = String(text || '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -263,21 +381,36 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
 
   // Markdown code blocks
   s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) =>
-    `<div class="my-2 rounded-xl overflow-hidden border border-slate-700 bg-[#0d1117] text-slate-100 ltr"><div class="px-3 py-1 bg-slate-800 text-[10px] text-slate-300">${lang || 'code'}</div><pre class="p-3 overflow-x-auto text-xs"><code>${code}</code></pre></div>`
+    `<div class="my-2 rounded-xl overflow-hidden border border-slate-700 bg-[#0d1117] text-slate-100 ltr"><div class="px-3 py-1 bg-slate-800 text-[10px] text-slate-300 flex justify-between"><span>${lang || 'code'}</span></div><pre class="p-3 overflow-x-auto text-xs"><code>${code}</code></pre></div>`
   );
   // Markdown images
   s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+|data:image\/[^\s)]+)\)/g, (_, alt, url) =>
-    `<div class="my-2"><img src="${url}" alt="${alt}" class="rounded-xl max-w-full border border-slate-700" /><a href="${url}" target="_blank" class="text-[11px] text-indigo-400 underline block mt-1">باز کردن تصویر</a></div>`
+    `<div class="my-2"><img src="${url}" alt="${alt}" class="rounded-xl max-w-full border border-slate-700" /><a href="${url}" target="_blank" rel="noopener noreferrer" class="text-[11px] text-indigo-400 underline block mt-1">باز کردن تصویر</a></div>`
+  );
+  // Clickable markdown links [label](url)
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) =>
+    `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline">${label}</a>`
   );
   // Audio links
   s = s.replace(/(https?:\/\/[^\s<]+\.(?:mp3|wav|ogg|m4a)(?:\?[^\s<]*)?)/gi, (url) =>
     `<div class="my-2 ltr"><audio controls src="${url}" class="w-full"></audio></div>`
+  );
+  // Standalone raw URLs (not already inside href/src)
+  s = s.replace(/(^|[\s>])(https?:\/\/[^\s<]+)/g, (_, prefix, url) =>
+    `${prefix}<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline ltr inline-block break-all">${url}</a>`
   );
   s = s.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-indigo-400 text-xs font-mono ltr">$1</code>');
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/\n/g, '<br>');
 
   let mediaHtml = '';
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    mediaHtml += `<div class="mt-2 flex flex-wrap gap-1.5">${attachments.map(a =>
+      a.type === 'image'
+        ? `<img src="${a.dataUrl}" class="w-20 h-20 object-cover rounded-lg border border-white/20" />`
+        : `<span class="px-2 py-1 rounded-lg bg-black/20 text-[10px]">📎 ${String(a.name).replace(/</g, '&lt;')}</span>`
+    ).join('')}</div>`;
+  }
   if (Array.isArray(images)) {
     images.forEach(img => {
       const src = typeof img === 'string' ? img : (img?.url || img?.image_url?.url || '');
@@ -291,11 +424,39 @@ function formatContentHtml(text, images = [], audioData = null, pendingCharts = 
   return s + mediaHtml;
 }
 
+function exportChatAsPdf(chat) {
+  if (!chat || chat.messages.length === 0) {
+    showToast('گفتگویی برای خروجی PDF وجود ندارد.');
+    return;
+  }
+  // تبدیل نمودارهای Chart.js به تصویر موقت برای کیفیت بالا در چاپ PDF
+  const canvases = document.querySelectorAll('#msgList canvas');
+  const replaced = [];
+  canvases.forEach((cv) => {
+    try {
+      const img = document.createElement('img');
+      img.src = cv.toDataURL('image/png');
+      img.className = 'w-full h-auto rounded-lg';
+      cv.parentNode.insertBefore(img, cv);
+      cv.style.display = 'none';
+      replaced.push({ cv, img });
+    } catch (e) {}
+  });
+  setTimeout(() => {
+    window.print();
+    replaced.forEach(({ cv, img }) => {
+      img.remove();
+      cv.style.display = '';
+    });
+  }, 150);
+}
+
 function render() {
   checkWindowAndPlan();
   document.documentElement.classList.toggle('dark', state.theme === 'dark');
-  const plan = PLANS[state.activePlan] || PLANS.free;
+  const plan = PLANS[state.activePlan] || PLANS.base;
   const availableModels = getModelsForPlan(state.activePlan);
+  const allModels = getAllModelsWithTiers();
   const stats = getUsageStats();
   const chat = state.chats.find(c => c.id === state.activeChatId) || state.chats[0];
   const pendingCharts = [];
@@ -305,109 +466,185 @@ function render() {
     return (!logStartDate || d >= logStartDate) && (!logEndDate || d <= logEndDate);
   });
 
+  const searchLabel = state.webSearchMode === 'auto' ? 'هوشمند' : (state.webSearchMode === 'on' ? 'روشن' : 'خاموش');
+
   document.getElementById('app').innerHTML = `
     <aside id="sidebar" class="fixed md:static inset-y-0 right-0 z-40 w-72 bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 flex flex-col transform translate-x-full md:translate-x-0 transition-transform">
       <div class="p-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
         <div class="flex items-center gap-2.5">
-          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white font-bold">E</div>
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white font-bold shadow">E</div>
           <div><div class="font-bold text-sm">EADchat</div><div class="text-[11px] text-slate-400">دستیار هوشمند</div></div>
         </div>
         <button id="btnCloseSidebar" class="md:hidden p-1.5 text-slate-400">✕</button>
       </div>
       <div class="p-3"><button id="btnNewChat" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">+ گفتگوی جدید</button></div>
       <div class="flex-1 overflow-y-auto px-3 space-y-1 scrollbar-thin">
-        ${state.chats.map(c => `<div data-cid="${c.id}" class="chat-item px-3 py-2 rounded-xl text-xs cursor-pointer truncate ${c.id === chat.id ? 'bg-indigo-500/15 text-indigo-400 font-medium' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}">${String(c.title).replace(/</g,'&lt;')}</div>`).join('')}
+        ${state.chats.map(c => `
+          <div class="flex items-center gap-1 group">
+            <div data-cid="${c.id}" class="chat-item flex-1 px-3 py-2 rounded-xl text-xs cursor-pointer truncate ${c.id === chat.id ? 'bg-indigo-500/15 text-indigo-400 font-medium' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}">${String(c.title).replace(/</g,'&lt;')}</div>
+            ${state.chats.length > 1 ? `<button data-del-cid="${c.id}" class="del-chat-btn opacity-60 hover:opacity-100 px-1.5 py-1 text-[11px] text-rose-400" title="حذف">🗑</button>` : ''}
+          </div>`).join('')}
       </div>
-      <div class="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs">
-        <div class="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-900 space-y-1.5">
-          <div class="flex justify-between"><span>طرح فعال:</span><span class="font-bold text-indigo-400">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span></div>
-          <div class="flex justify-between"><span>باقی‌مانده ۶ ساعته:</span><span class="font-mono font-bold text-emerald-400">${stats.windowRemainingPct.toFixed(1)}%</span></div>
-          <button id="btnCopyDeviceSide" class="w-full py-1 px-2 rounded-lg bg-slate-200/70 dark:bg-slate-800 text-[10px] text-slate-500 dark:text-slate-300 ltr truncate">ID: ${deviceId} (لمس برای کپی)</button>
+      <div class="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+        <div class="p-3 rounded-xl bg-slate-100 dark:bg-slate-900 space-y-2">
+          <div class="flex justify-between items-center">
+            <span class="font-bold text-indigo-400">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span>
+            <span class="font-mono font-bold text-emerald-400">${stats.totalRemainingPct.toFixed(1)}%</span>
+          </div>
+          ${renderCreditBarHtml(stats.totalRemainingPct, 'bg-indigo-500')}
+          <div class="flex justify-between text-[10px] text-slate-400">
+            <span>سهمیه ۶ ساعته:</span>
+            <span class="font-mono text-emerald-400">${stats.windowRemainingPct.toFixed(1)}%</span>
+          </div>
         </div>
         <div class="grid grid-cols-3 gap-1">
-          <button id="btnOpenActivate" class="py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium">فعال‌سازی</button>
+          <button id="btnOpenActivate" class="py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium">ارتقا طرح</button>
           <button id="btnOpenLogs" class="py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium">لاگ مصرف</button>
-          <button id="btnOpenSettings" class="py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-medium">تنظیمات</button>
+          <button id="btnOpenSettingsSide" class="py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-medium">تنظیمات</button>
         </div>
       </div>
     </aside>
 
     <main class="flex-1 flex flex-col min-w-0">
-      <header class="h-14 border-b border-slate-200 dark:border-slate-800 px-3 flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2 min-w-0">
-          <button id="btnOpenSidebar" class="md:hidden p-2 rounded-lg bg-slate-100 dark:bg-slate-800">☰</button>
-          <select id="modelSelect" class="ltr bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono max-w-[210px] truncate">
-            ${availableModels.map(m => `<option value="${m}" ${m === state.selectedModel ? 'selected' : ''}>${m}</option>`).join('')}
-          </select>
-          ${MODELS_LOCKED ? '<span class="hidden sm:inline text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">قفل‌شده</span>' : ''}
+      <header class="h-14 border-b border-slate-200 dark:border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
+          <button id="btnOpenSidebar" class="md:hidden p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm">☰</button>
+          <button id="btnOpenModels" class="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-mono max-w-[170px] sm:max-w-[230px] truncate">
+            <span class="truncate">${state.selectedModel}</span>
+            <span class="text-[10px] text-slate-400">▾</span>
+          </button>
+          ${!state.isActivated ? `<span class="hidden sm:inline text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400">پیش‌فرض</span>` : ''}
         </div>
-        <div class="flex items-center gap-2 text-[11px] font-mono">
-          <span class="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-emerald-400">۶س: ${stats.windowRemainingPct.toFixed(0)}%</span>
+        <div class="flex items-center gap-1.5">
+          <button id="btnHeaderNewChat" class="px-2.5 py-1.5 rounded-xl bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-400 text-xs font-medium" title="گفتگوی جدید">+ جدید</button>
+          <button id="btnExportPdf" class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium" title="خروجی PDF">📄 PDF</button>
+          <button id="btnOpenSettingsHeader" class="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm" title="تنظیمات">⚙️</button>
         </div>
       </header>
 
+      <div id="eadStatusBar" class="hidden px-4 py-1.5 text-[11px] bg-indigo-500/10 text-indigo-400 border-b border-indigo-500/20 text-center"></div>
+
       <div id="msgList" class="flex-1 overflow-y-auto p-4 space-y-4 scrollbar-thin">
-        ${chat.messages.length === 0 ? `<div class="text-center pt-16 space-y-2"><h2 class="text-xl font-bold">EADchat آماده پاسخگویی است</h2><p class="text-xs text-slate-400">مدل فعال: <span class="font-mono text-indigo-400">${state.selectedModel}</span></p></div>` :
+        ${chat.messages.length === 0 ? `
+          <div class="text-center pt-14 space-y-3 max-w-md mx-auto">
+            <div class="w-12 h-12 mx-auto rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white text-xl font-bold shadow-lg">E</div>
+            <h2 class="text-xl font-bold">EADchat آماده پاسخگویی است</h2>
+            <p class="text-xs text-slate-400">مدل فعال: <span class="font-mono text-indigo-400">${state.selectedModel}</span> • طرح: <span class="text-emerald-400">${plan.name}</span></p>
+            ${!state.isActivated ? `<button id="btnBannerActivate" class="mt-2 px-4 py-2 rounded-xl bg-amber-600/20 border border-amber-500/40 text-amber-400 text-xs hover:bg-amber-600/30">🔓 ارتقا طرح و باز کردن تمام مدل‌ها</button>` : ''}
+          </div>` :
           chat.messages.map((m, idx) => m.role === 'user'
             ? `<div class="flex flex-col items-start gap-1">
-                <div class="max-w-[84%] rounded-2xl bg-indigo-600 text-white px-4 py-2.5 text-sm">${formatContentHtml(m.content, [], null, pendingCharts)}</div>
-                <button class="copy-msg-btn text-[10px] text-slate-400 hover:text-indigo-400 px-1" data-idx="${idx}">📋 کپی سوال</button>
+                <div class="max-w-[85%] rounded-2xl bg-indigo-600 text-white px-4 py-2.5 text-sm">${formatContentHtml(m.content, [], null, pendingCharts, m.attachments)}</div>
+                <button class="copy-msg-btn no-print text-[10px] text-slate-400 hover:text-indigo-400 px-1" data-idx="${idx}">📋 کپی سوال</button>
               </div>`
             : `<div class="flex flex-col gap-1">
                 <div class="text-[10px] text-slate-400 font-mono">${m.model || ''}</div>
                 <div class="msg-ai rounded-2xl bg-white dark:bg-[#131b2b] border border-slate-200 dark:border-slate-800 px-4 py-3 text-sm leading-relaxed">${formatContentHtml(m.content, m.images, m.audio, pendingCharts)}</div>
-                <button class="copy-msg-btn text-[10px] text-slate-400 hover:text-indigo-400 self-start px-1" data-idx="${idx}">📋 کپی پاسخ</button>
+                <button class="copy-msg-btn no-print text-[10px] text-slate-400 hover:text-indigo-400 self-start px-1" data-idx="${idx}">📋 کپی پاسخ</button>
               </div>`).join('')}
       </div>
 
-      <div class="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+      <div id="composerBar" class="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+        ${pendingAttachments.length > 0 ? `
+          <div class="flex flex-wrap gap-2">
+            ${pendingAttachments.map((att, i) => `
+              <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-[11px]">
+                ${att.type === 'image' ? `<img src="${att.dataUrl}" class="w-5 h-5 rounded object-cover" />` : '<span>📄</span>'}
+                <span class="max-w-[120px] truncate">${String(att.name).replace(/</g, '&lt;')}</span>
+                <button data-rm-att="${i}" class="rm-att-btn text-rose-400 hover:text-rose-300 font-bold">✕</button>
+              </div>`).join('')}
+          </div>` : ''}
         <div class="flex items-center justify-between gap-2">
-          <button id="btnToggleSearch" class="px-3 py-1 rounded-full text-[11px] font-medium border transition ${state.webSearchEnabled ? 'bg-emerald-500/20 border-emerald-500 text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'}">
-            🌐 جستجوی وب: ${state.webSearchEnabled ? 'روشن' : 'خاموش'}
+          <button id="btnToggleSearch" class="px-3 py-1 rounded-full text-[11px] font-medium border transition ${state.webSearchMode !== 'off' ? 'bg-emerald-500/20 border-emerald-500 text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'}">
+            🌐 جستجوی وب: ${searchLabel}
           </button>
-          <span class="text-[10px] text-slate-400">باقی‌مانده کل: ${stats.totalRemainingPct.toFixed(1)}%</span>
+          <span class="text-[10px] text-slate-400">اعتبار کل: <strong class="font-mono text-indigo-400">${stats.totalRemainingPct.toFixed(1)}%</strong> • ۶ ساعته: <strong class="font-mono text-emerald-400">${stats.windowRemainingPct.toFixed(0)}%</strong></span>
         </div>
-        <div class="flex gap-2">
+        <div class="flex gap-2 items-end">
+          <input id="fileInput" type="file" accept="image/*,.txt,.md,.json,.csv,.py,.js,.html,.css,.c,.cpp,.java" multiple class="hidden" />
+          <button id="btnAttach" class="p-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-sm" title="پیوست تصویر یا فایل">📎</button>
           <textarea id="chatInput" rows="1" placeholder="پیام خود را بنویسید..." class="flex-1 bg-white dark:bg-[#141b29] border border-slate-300 dark:border-slate-700 rounded-2xl px-3 py-2.5 text-sm resize-none focus:outline-none"></textarea>
-          <button id="btnSend" class="px-4 rounded-2xl bg-indigo-600 text-white text-sm font-medium">${isSending ? '...' : 'ارسال'}</button>
+          <button id="btnSend" class="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">${isSending ? '...' : 'ارسال'}</button>
         </div>
       </div>
     </main>
 
-    <!-- Modal: Activation -->
-    <div id="modalAct" class="fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
+    <!-- Modal: Models Panel -->
+    <div id="modalModels" class="fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
       <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-3">
-        <div class="flex justify-between items-center"><h3 class="font-bold text-sm">فعال‌سازی اشتراک یک‌بارمصرف</h3><button id="btnCloseAct">✕</button></div>
-        <p class="text-xs text-slate-400">روی شناسه زیر بزنید تا کپی شود و برای سازنده بفرستید:</p>
-        <button id="btnCopyDeviceModal" class="w-full p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono text-indigo-400 ltr text-center">${deviceId} 📋</button>
-        <input id="codeInput" type="text" placeholder="مثال: EAD-PRM-A3F9-9K2X1P" class="w-full ltr bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-mono uppercase" />
-        <p id="actMsg" class="text-xs hidden"></p>
-        <button id="btnSubmitCode" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-medium">ثبت و فعال‌سازی</button>
+        <div class="flex justify-between items-center"><h3 class="font-bold text-sm">انتخاب مدل هوش مصنوعی</h3><button id="btnCloseModels">✕</button></div>
+        <div class="space-y-2 max-h-80 overflow-y-auto scrollbar-thin">
+          ${allModels.map(item => {
+            const unlocked = state.isActivated ? availableModels.includes(item.model) : (item.model === DEFAULT_MODEL);
+            const active = item.model === state.selectedModel;
+            return `
+              <button data-model="${item.model}" data-unlocked="${unlocked ? '1' : '0'}" class="model-pick-btn w-full p-3 rounded-xl border text-right flex items-center justify-between transition ${active ? 'bg-indigo-600/15 border-indigo-500' : 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-indigo-500/50'}">
+                <div>
+                  <div class="font-mono text-xs font-bold ${active ? 'text-indigo-400' : ''}">${item.model}</div>
+                  <div class="text-[10px] text-slate-400 mt-0.5">سطح ${item.planName}</div>
+                </div>
+                <span class="text-xs">${unlocked ? (active ? '✅ فعال' : 'انتخاب') : '🔒 ارتقا'}</span>
+              </button>`;
+          }).join('')}
+        </div>
       </div>
     </div>
 
-    <!-- Modal: Settings (Usage Bars + Theme Toggle) -->
+    <!-- Modal: Telegram Activation (بدون ورود دستی کد و بدون دکمه کپی کد دستگاه) -->
+    <div id="modalAct" class="fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
+      <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4">
+        <div class="flex justify-between items-center"><h3 class="font-bold text-sm">فعال‌سازی و ارتقای طرح</h3><button id="btnCloseAct">✕</button></div>
+        <p class="text-xs text-slate-400 leading-relaxed">طرح و دوره مورد نظر خود را انتخاب کنید و دکمه درخواست را بزنید. به محض تایید مدیر در تلگرام، اشتراک شما به صورت خودکار فعال می‌شود.</p>
+        <div class="space-y-2">
+          <label class="block text-[11px] text-slate-400">انتخاب طرح:</label>
+          <div class="grid grid-cols-3 gap-2">
+            ${['plus', 'pro', 'ultra'].map(pk => `
+              <button data-req-plan="${pk}" class="req-plan-btn py-2 px-2 rounded-xl border text-xs font-medium ${selectedReqPlan === pk ? 'bg-indigo-600 text-white border-indigo-500' : 'bg-slate-100 dark:bg-slate-900 border-slate-300 dark:border-slate-700'}">${PLANS[pk].name}</button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="space-y-2">
+          <label class="block text-[11px] text-slate-400">دوره:</label>
+          <div class="grid grid-cols-2 gap-2">
+            <button data-req-cycle="weekly" class="req-cycle-btn py-2 rounded-xl border text-xs font-medium ${selectedReqCycle === 'weekly' ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-slate-100 dark:bg-slate-900 border-slate-300 dark:border-slate-700'}">هفتگی</button>
+            <button data-req-cycle="monthly" class="req-cycle-btn py-2 rounded-xl border text-xs font-medium ${selectedReqCycle === 'monthly' ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-slate-100 dark:bg-slate-900 border-slate-300 dark:border-slate-700'}">ماهانه</button>
+          </div>
+        </div>
+        ${state.pendingActivation ? `<div class="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs text-center">⏳ درخواست ارسال شده است؛ در انتظار تایید خودکار...</div>` : ''}
+        <button id="btnRequestActivation" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">📩 ارسال درخواست فعال‌سازی</button>
+      </div>
+    </div>
+
+    <!-- Modal: Settings -->
     <div id="modalSettings" class="fixed inset-0 z-50 bg-black/60 hidden items-center justify-center p-4">
       <div class="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4">
-        <div class="flex justify-between items-center"><h3 class="font-bold text-sm">تنظیمات و وضعیت مصرف</h3><button id="btnCloseSettings">✕</button></div>
+        <div class="flex justify-between items-center"><h3 class="font-bold text-sm">⚙️ تنظیمات و وضعیت اشتراک</h3><button id="btnCloseSettings">✕</button></div>
 
         <div class="rounded-xl bg-slate-100 dark:bg-slate-900 p-3.5 space-y-3 text-xs">
-          <div class="flex justify-between"><span>طرح فعال:</span><span class="font-bold text-indigo-400">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span></div>
+          <div class="flex justify-between items-center">
+            <span>طرح فعال:</span>
+            <span class="font-bold text-indigo-400">${plan.name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})</span>
+          </div>
 
           <div>
             <div class="flex justify-between mb-1"><span>باقی‌مانده کل (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'}):</span><span class="font-mono font-bold text-indigo-400">${stats.totalRemainingPct.toFixed(1)}%</span></div>
-            <div class="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden"><div class="h-full bg-indigo-500" style="width:${stats.totalRemainingPct}%"></div></div>
+            ${renderCreditBarHtml(stats.totalRemainingPct, 'bg-indigo-500')}
           </div>
 
           <div>
             <div class="flex justify-between mb-1"><span>باقی‌مانده بازه ۶ ساعته (${stats.hLeft}س ${stats.mLeft}د تا ریست):</span><span class="font-mono font-bold text-emerald-400">${stats.windowRemainingPct.toFixed(1)}%</span></div>
-            <div class="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden"><div class="h-full bg-emerald-500" style="width:${stats.windowRemainingPct}%"></div></div>
+            ${renderCreditBarHtml(stats.windowRemainingPct, 'bg-emerald-500')}
           </div>
         </div>
 
         <div class="flex items-center justify-between p-3 rounded-xl bg-slate-100 dark:bg-slate-900 text-xs">
           <span>حالت نمایش صفحه:</span>
           <button id="btnTheme" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-medium">${state.theme === 'dark' ? '🌙 تاریک (تغییر به روشن)' : '☀️ روشن (تغییر به تاریک)'}</button>
+        </div>
+
+        <div class="flex items-center justify-between p-3 rounded-xl bg-slate-100 dark:bg-slate-900 text-xs">
+          <span class="ltr font-mono text-[11px] text-slate-400">ID: ${deviceId}</span>
+          <button id="btnCopyUserId" class="px-3 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-[11px]">📋 کپی شناسه</button>
         </div>
 
         ${state.masterUnlocked ? `
@@ -421,7 +658,7 @@ function render() {
           <input id="masterSecretInp" type="password" placeholder="رمز سازنده" class="w-full ltr bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs" />
           <button id="btnMasterUnlock" class="w-full py-1.5 rounded-lg bg-amber-600 text-white text-xs">ورود به حالت مستر</button>
         </div>
-        <div id="versionTap" class="text-center text-[10px] text-slate-500 cursor-pointer select-none">EADchat v2.3</div>
+        <div id="versionTap" class="text-center text-[10px] text-slate-500 cursor-pointer select-none">EADchat v2.4</div>
       </div>
     </div>
 
@@ -458,13 +695,20 @@ function render() {
     });
   }
 
-  // Render Chart.js charts
+  // Render Chart.js charts with smooth Catmull-Rom-like curves
   if (typeof window.Chart === 'function') {
     pendingCharts.forEach(c => {
       const canvas = document.getElementById(c.id);
       if (!canvas) return;
       try {
         const cfg = JSON.parse(c.raw);
+        if ((cfg.type || 'line') === 'line' && cfg.data?.datasets) {
+          cfg.data.datasets = cfg.data.datasets.map(ds => ({
+            tension: 0.4,
+            cubicInterpolationMode: 'monotone',
+            ...ds,
+          }));
+        }
         new window.Chart(canvas.getContext('2d'), {
           type: cfg.type || 'bar',
           data: cfg.data,
@@ -477,10 +721,18 @@ function render() {
   const msgList = document.getElementById('msgList');
   msgList.scrollTop = msgList.scrollHeight;
 
+  const openModal = (id) => { const m = document.getElementById(id); if (m) { m.classList.remove('hidden'); m.classList.add('flex'); } };
+  const closeModal = (id) => { const m = document.getElementById(id); if (m) { m.classList.add('hidden'); m.classList.remove('flex'); } };
+
   document.getElementById('btnOpenSidebar').onclick = () => document.getElementById('sidebar').classList.remove('translate-x-full');
   document.getElementById('btnCloseSidebar').onclick = () => document.getElementById('sidebar').classList.add('translate-x-full');
-  document.getElementById('btnTheme').onclick = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; saveState(); render(); };
-  document.getElementById('btnToggleSearch').onclick = () => { state.webSearchEnabled = !state.webSearchEnabled; saveState(); render(); };
+  document.getElementById('btnTheme').onclick = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; saveState(); render(); openModal('modalSettings'); };
+
+  document.getElementById('btnToggleSearch').onclick = () => {
+    const order = ['auto', 'on', 'off'];
+    state.webSearchMode = order[(order.indexOf(state.webSearchMode) + 1) % order.length];
+    saveState(); render();
+  };
 
   document.querySelectorAll('.copy-msg-btn').forEach(btn => {
     btn.onclick = () => {
@@ -489,7 +741,7 @@ function render() {
     };
   });
 
-  document.getElementById('btnNewChat').onclick = () => {
+  const startNewChat = () => {
     if (chat && chat.messages.length === 0) {
       document.getElementById('sidebar').classList.add('translate-x-full');
       document.getElementById('chatInput').focus();
@@ -504,22 +756,96 @@ function render() {
     saveState(); render();
   };
 
+  document.getElementById('btnNewChat').onclick = startNewChat;
+  document.getElementById('btnHeaderNewChat').onclick = startNewChat;
+  document.getElementById('btnExportPdf').onclick = () => exportChatAsPdf(chat);
+
   document.querySelectorAll('.chat-item').forEach(el => { el.onclick = () => { state.activeChatId = el.dataset.cid; saveState(); render(); }; });
-  document.getElementById('modelSelect').onchange = (e) => { state.selectedModel = e.target.value; saveState(); };
+  document.querySelectorAll('.del-chat-btn').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const delId = btn.dataset.delCid;
+      state.chats = state.chats.filter(c => c.id !== delId);
+      if (state.activeChatId === delId) state.activeChatId = state.chats[0].id;
+      saveState(); render();
+    };
+  });
 
-  document.getElementById('btnCopyDeviceSide').onclick = () => copyToClipboard(deviceId, 'شناسه گوشی کپی شد!');
-  document.getElementById('btnCopyDeviceModal').onclick = () => copyToClipboard(deviceId, 'شناسه گوشی کپی شد!');
+  document.getElementById('btnOpenModels').onclick = () => openModal('modalModels');
+  document.getElementById('btnCloseModels').onclick = () => closeModal('modalModels');
+  document.querySelectorAll('.model-pick-btn').forEach(btn => {
+    btn.onclick = () => {
+      if (btn.dataset.unlocked !== '1') {
+        closeModal('modalModels');
+        openModal('modalAct');
+        showToast('این مدل نیازمند فعال‌سازی یا ارتقای طرح است');
+        return;
+      }
+      state.selectedModel = btn.dataset.model;
+      saveState();
+      closeModal('modalModels');
+      render();
+    };
+  });
 
-  document.getElementById('btnOpenActivate').onclick = () => { const m = document.getElementById('modalAct'); m.classList.remove('hidden'); m.classList.add('flex'); };
-  document.getElementById('btnCloseAct').onclick = () => { const m = document.getElementById('modalAct'); m.classList.add('hidden'); m.classList.remove('flex'); };
+  document.getElementById('btnOpenActivate').onclick = () => openModal('modalAct');
+  const btnBannerAct = document.getElementById('btnBannerActivate');
+  if (btnBannerAct) btnBannerAct.onclick = () => openModal('modalAct');
+  document.getElementById('btnCloseAct').onclick = () => closeModal('modalAct');
 
-  document.getElementById('btnOpenSettings').onclick = () => { const m = document.getElementById('modalSettings'); m.classList.remove('hidden'); m.classList.add('flex'); };
-  document.getElementById('btnCloseSettings').onclick = () => { const m = document.getElementById('modalSettings'); m.classList.add('hidden'); m.classList.remove('flex'); };
+  document.querySelectorAll('.req-plan-btn').forEach(btn => {
+    btn.onclick = () => { selectedReqPlan = btn.dataset.reqPlan; render(); openModal('modalAct'); };
+  });
+  document.querySelectorAll('.req-cycle-btn').forEach(btn => {
+    btn.onclick = () => { selectedReqCycle = btn.dataset.reqCycle; render(); openModal('modalAct'); };
+  });
 
-  document.getElementById('btnOpenLogs').onclick = () => { const m = document.getElementById('modalLogs'); m.classList.remove('hidden'); m.classList.add('flex'); };
-  document.getElementById('btnCloseLogs').onclick = () => { const m = document.getElementById('modalLogs'); m.classList.add('hidden'); m.classList.remove('flex'); };
-  document.getElementById('logStartInp').onchange = (e) => { logStartDate = e.target.value; render(); document.getElementById('modalLogs').classList.remove('hidden'); document.getElementById('modalLogs').classList.add('flex'); };
-  document.getElementById('logEndInp').onchange = (e) => { logEndDate = e.target.value; render(); document.getElementById('modalLogs').classList.remove('hidden'); document.getElementById('modalLogs').classList.add('flex'); };
+  document.getElementById('btnRequestActivation').onclick = async () => {
+    const reqPlan = PLANS[selectedReqPlan] || PLANS.plus;
+    const cycleFa = selectedReqCycle === 'monthly' ? 'ماهانه' : 'هفتگی';
+    const keyboard = {
+      inline_keyboard: [
+        [
+          { text: `✅ تایید ${reqPlan.name} (${cycleFa})`, callback_data: `ACT:${deviceId}:${selectedReqPlan}:${selectedReqCycle}` },
+        ],
+        [
+          { text: 'پلاس هفتگی', callback_data: `ACT:${deviceId}:plus:weekly` },
+          { text: 'پرو هفتگی', callback_data: `ACT:${deviceId}:pro:weekly` },
+          { text: 'اولترا هفتگی', callback_data: `ACT:${deviceId}:ultra:weekly` },
+        ],
+        [
+          { text: '❌ رد درخواست', callback_data: `ACT:${deviceId}:REJECT:${selectedReqCycle}` },
+        ],
+      ],
+    };
+    setStatus('در حال ارسال درخواست فعال‌سازی...');
+    const ok = await sendTelegramMessage(
+      `🔔 درخواست فعال‌سازی جدید\nID: ${deviceId}\nطرح درخواستی: ${reqPlan.name} (${cycleFa})`,
+      keyboard
+    );
+    if (ok) {
+      state.pendingActivation = true;
+      saveState();
+      startActivationPoller();
+      setStatus('درخواست ارسال شد؛ منتظر تایید در تلگرام...', 5000);
+      showToast('درخواست ارسال شد! منتظر تایید...');
+      render();
+      openModal('modalAct');
+    } else {
+      setStatus('خطا در ارسال درخواست. اتصال اینترنت را بررسی کنید.', 4000);
+      showToast('ارسال ناموفق بود');
+    }
+  };
+
+  document.getElementById('btnOpenSettingsSide').onclick = () => openModal('modalSettings');
+  document.getElementById('btnOpenSettingsHeader').onclick = () => openModal('modalSettings');
+  document.getElementById('btnCloseSettings').onclick = () => closeModal('modalSettings');
+  document.getElementById('btnCopyUserId').onclick = () => copyToClipboard(deviceId, 'شناسه شما کپی شد!');
+
+  document.getElementById('btnOpenLogs').onclick = () => openModal('modalLogs');
+  document.getElementById('btnCloseLogs').onclick = () => closeModal('modalLogs');
+  document.getElementById('logStartInp').onchange = (e) => { logStartDate = e.target.value; render(); openModal('modalLogs'); };
+  document.getElementById('logEndInp').onchange = (e) => { logEndDate = e.target.value; render(); openModal('modalLogs'); };
 
   document.getElementById('versionTap').onclick = () => {
     masterTapCount += 1;
@@ -527,49 +853,35 @@ function render() {
   };
   document.getElementById('btnMasterUnlock').onclick = () => {
     if (document.getElementById('masterSecretInp').value === ADMIN_SECRET) {
-      state.masterUnlocked = true; saveState(); render(); showToast('حالت مستر فعال شد');
+      state.masterUnlocked = true; saveState(); render(); openModal('modalSettings'); showToast('حالت مستر فعال شد');
     } else { showToast('رمز اشتباه است'); }
   };
 
-  document.getElementById('btnSubmitCode').onclick = () => {
-    const code = document.getElementById('codeInput').value.trim().toUpperCase();
-    const msg = document.getElementById('actMsg');
-    msg.classList.remove('hidden', 'text-rose-500', 'text-emerald-500');
-    const parts = code.split('-');
-    if (parts.length !== 4 || parts[0] !== 'EAD' || state.usedCodes.includes(code)) {
-      msg.textContent = state.usedCodes.includes(code) ? 'این کد قبلاً مصرف شده است.' : 'فرمت کد نامعتبر است.';
-      msg.classList.add('text-rose-500'); return;
+  // Attachments
+  document.getElementById('btnAttach').onclick = () => document.getElementById('fileInput').click();
+  document.getElementById('fileInput').onchange = async (e) => {
+    const files = Array.from(e.target.files || []);
+    for (const file of files) {
+      if (file.type.startsWith('image/')) {
+        const dataUrl = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(file); });
+        pendingAttachments.push({ name: file.name, type: 'image', dataUrl });
+      } else {
+        const textContent = await file.text();
+        pendingAttachments.push({ name: file.name, type: 'text', textContent: textContent.slice(0, 15000) });
+      }
     }
-    const [, pc, nonce, sig] = parts;
-    const pCode = pc.slice(0, 2);
-    const cCode = pc.slice(2, 3);
-    let expectedSig = '';
-    // FNV-1a verification matching eadchat_admin_tool.html
-    const payload = `${deviceId}:${pCode}:${cCode}:${nonce}:${ADMIN_SECRET}`;
-    let h = 2166136261;
-    for (let i = 0; i < payload.length; i++) { h ^= payload.charCodeAt(i); h = Math.imul(h, 16777619); }
-    expectedSig = (h >>> 0).toString(36).toUpperCase().padStart(7, '0').slice(0, 6);
+    render();
+  };
+  document.querySelectorAll('.rm-att-btn').forEach(btn => {
+    btn.onclick = () => { pendingAttachments.splice(Number(btn.dataset.rmAtt), 1); render(); };
+  });
 
-    const planMap = { PL: 'plus', PR: 'pro', UL: 'ultra' };
-    const planKey = planMap[pCode];
-    if (sig !== expectedSig || !planKey) {
-      msg.textContent = 'کد نامعتبر است یا متعلق به گوشی دیگری است.';
-      msg.classList.add('text-rose-500'); return;
+  // Enter to send on desktop (Shift+Enter for newline)
+  document.getElementById('chatInput').onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      document.getElementById('btnSend').click();
     }
-
-    state.usedCodes.push(code);
-    state.activePlan = planKey;
-    state.planCycle = cCode === 'M' ? 'monthly' : 'weekly';
-    state.creditTotalUsd = PLANS[planKey].creditUsd;
-    state.creditRemainingUsd = PLANS[planKey].creditUsd;
-    state.windowSpentUsd = 0;
-    state.windowStart = Date.now();
-    state.selectedModel = getModelsForPlan(planKey)[0];
-    saveState();
-    sendTelegramMessage(`✅ فعال‌سازی اشتراک جدید\nDevice: ${deviceId}\nPlan: ${PLANS[planKey].name} (${state.planCycle === 'monthly' ? 'ماهانه' : 'هفتگی'})\nCredit: $${state.creditTotalUsd}`);
-    msg.textContent = `طرح ${PLANS[planKey].name} با موفقیت روی این گوشی فعال شد!`;
-    msg.classList.add('text-emerald-500');
-    setTimeout(render, 800);
   };
 
   document.getElementById('btnSend').onclick = async () => {
@@ -578,7 +890,7 @@ function render() {
     const curStats = getUsageStats();
     if (curStats.remUsd <= 0) {
       showToast('موجودی اعتبار شما به پایان رسیده است!');
-      document.getElementById('btnOpenActivate').click();
+      openModal('modalAct');
       return;
     }
     if (curStats.winRemUsd <= 0) {
@@ -591,22 +903,43 @@ function render() {
       saveState(); render(); return;
     }
     const text = document.getElementById('chatInput').value.trim();
-    if (!text) return;
-    if (chat.messages.length === 0) chat.title = text.slice(0, 28);
-    chat.messages.push({ role: 'user', content: text });
+    if (!text && pendingAttachments.length === 0) return;
+
+    const usedAttachments = [...pendingAttachments];
+    pendingAttachments = [];
+    if (chat.messages.length === 0) chat.title = (text || usedAttachments[0]?.name || 'گفتگو').slice(0, 28);
+    chat.messages.push({ role: 'user', content: text, attachments: usedAttachments });
     isSending = true; saveState(); render();
 
+    const doWebSearch = state.webSearchMode === 'on' || (state.webSearchMode === 'auto' && shouldAutoWebSearch(text));
     let liveSearchContext = '';
-    if (state.webSearchEnabled) {
+    if (doWebSearch && text) {
+      setStatus('🌐 در حال جستجوی وب...');
       liveSearchContext = await fetchLiveWebSearch(text);
     }
 
+    setStatus('در حال دریافت پاسخ...');
     const sysPrompt = {
       role: 'system',
       content: 'همیشه فرمول‌ها و معادلات ریاضی را با LaTeX ($...$ و $$...$$) بنویس. هر وقت نمودار یا مقایسه عددی لازم بود، یک بلوک کد با زبان chartjs و JSON معتبر Chart.js (شامل type, data.labels, data.datasets با رنگ‌های متنوع) بنویس تا گرافیکی نمایش داده شود.' +
         (liveSearchContext ? `\n\nنتایج جستجوی زنده وب برای پاسخ دقیق و به‌روز:\n${liveSearchContext}` : ''),
     };
-    const apiMessages = [sysPrompt, ...chat.messages.map(m => ({ role: m.role, content: m.content }))];
+
+    const apiMessages = [sysPrompt, ...chat.messages.map((m) => {
+      if (m.role === 'user' && Array.isArray(m.attachments) && m.attachments.length > 0) {
+        const parts = [];
+        let combinedText = m.content || '';
+        m.attachments.forEach((a) => {
+          if (a.type === 'text') combinedText += `\n\n[فایل پیوست: ${a.name}]\n${a.textContent}`;
+        });
+        if (combinedText.trim()) parts.push({ type: 'text', text: combinedText.trim() });
+        m.attachments.forEach((a) => {
+          if (a.type === 'image' && a.dataUrl) parts.push({ type: 'image_url', image_url: { url: a.dataUrl } });
+        });
+        return { role: 'user', content: parts.length > 0 ? parts : combinedText };
+      }
+      return { role: m.role, content: m.content };
+    })];
 
     try {
       const makeRequest = async (withSearch) => {
@@ -619,8 +952,8 @@ function render() {
         });
       };
 
-      let r = await makeRequest(state.webSearchEnabled);
-      if (!r.ok && state.webSearchEnabled) r = await makeRequest(false);
+      let r = await makeRequest(doWebSearch);
+      if (!r.ok && doWebSearch) r = await makeRequest(false);
 
       const rawText = await r.text();
       let data = {};
@@ -632,8 +965,9 @@ function render() {
       state.totalInputTokens += inTok;
       state.totalOutputTokens += outTok;
 
-      const pricing = MODEL_PRICING_PER_1M[state.selectedModel] || DEFAULT_PRICE_PER_1M;
-      const costUsd = ((inTok * pricing.input) + (outTok * pricing.output)) / 1000000;
+      const pricing = lookupRate(state.selectedModel);
+      const rawCost = ((inTok * pricing.input) + (outTok * pricing.output)) / 1000000;
+      const costUsd = rawCost * COST_MARKUP;
       state.totalSpentUsd = (state.totalSpentUsd || 0) + costUsd;
       state.windowSpentUsd = (state.windowSpentUsd || 0) + costUsd;
       state.creditRemainingUsd = Math.max(0, (state.creditRemainingUsd ?? 0) - costUsd);
@@ -655,16 +989,25 @@ function render() {
         audio: choiceMsg.audio?.data || choiceMsg.audio?.url || null,
         model: state.selectedModel,
       });
+      setStatus('پاسخ دریافت شد', 2000);
     } catch (err) {
       chat.messages.push({ role: 'assistant', content: 'خطا: ' + err.message, model: state.selectedModel });
+      setStatus('خطا در دریافت پاسخ', 3000);
     }
     isSending = false; saveState(); render();
   };
 }
 
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && deviceId) pollTelegramUpdates();
+});
+window.addEventListener('focus', () => {
+  if (deviceId) pollTelegramUpdates();
+});
+
 resolveDeviceId().then(id => {
   deviceId = id;
   render();
-  pollMasterCommands();
-  setInterval(pollMasterCommands, 60000);
+  pollTelegramUpdates();
+  startActivationPoller();
 });

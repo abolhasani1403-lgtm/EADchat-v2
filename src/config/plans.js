@@ -6,8 +6,12 @@ export const TELEGRAM_BOT_TOKEN = '9268873402:AAHy-1sQUXoc2swoFuUnMSJJz-uDcTbHwN
 export const TELEGRAM_CHAT_ID = '1547107347';
 
 export const MODELS_LOCKED = true;
+export const DEFAULT_MODEL = 'gpt-6-luna';
 
-export const PLAN_ORDER = ['free', 'plus', 'pro', 'ultra'];
+// ضریب نهایی هزینه مصرف (3.5x مطابق آخرین نسخه TestEhs)
+export const COST_MARKUP = 3.5;
+
+export const PLAN_ORDER = ['base', 'plus', 'pro', 'ultra'];
 
 export const DEFAULT_PRICE_PER_1M = { input: 1.0, output: 1.0 };
 
@@ -19,25 +23,45 @@ export const MODEL_PRICING_PER_1M = {
   'claude-opus-5-5': { input: 4.00, output: 20.00 },
 };
 
-// اعتبار کل هر طرح بر مبنای دلار (رایگان ۰.۲ دلار و هر سطح ۲ برابر)
+// دسته‌بندی قیمتی مدل‌ها بر اساس نام مدل در صورت نبودن در جدول دقیق
+export function lookupRate(modelName) {
+  const key = String(modelName || '').toLowerCase().trim();
+  if (MODEL_PRICING_PER_1M[key]) return MODEL_PRICING_PER_1M[key];
+  if (key.includes('luna') || key.includes('haiku') || key.includes('small') || key.includes('nano')) {
+    return { input: 0.15, output: 0.80 };
+  }
+  if (key.includes('hydrogen') || key.includes('gpt-5') || key.includes('gpt-4.5')) {
+    return { input: 1.50, output: 7.50 };
+  }
+  if (key.includes('opus') || key.includes('claude-4')) {
+    return { input: 4.00, output: 20.00 };
+  }
+  return DEFAULT_PRICE_PER_1M;
+}
+
+// اعتبار کل هر طرح بر مبنای دلار (پایه Base معادل ۰.۲ دلار و هر سطح ۲ برابر)
 export const PLANS = {
-  free: {
-    name: 'رایگان',
+  base: {
+    name: 'پایه (Base)',
+    shortName: 'Base',
     creditUsd: 0.20,
     models: ['gpt-6-luna', 'claude-haiku-5-5'],
   },
   plus: {
     name: 'پلاس',
+    shortName: 'Plus',
     creditUsd: 0.40,
     models: ['gpt-5.4-nano'],
   },
   pro: {
     name: 'پرو',
+    shortName: 'Pro',
     creditUsd: 0.80,
     models: ['gemini-4-hydrogen'],
   },
   ultra: {
     name: 'اولترا',
+    shortName: 'Ultra',
     creditUsd: 1.60,
     models: ['claude-opus-5-5'],
   },

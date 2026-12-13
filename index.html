@@ -19,10 +19,28 @@
   <style>
     body { font-family: 'Vazirmatn', system-ui, sans-serif; }
     .ltr { direction: ltr; text-align: left; }
-    .katex-display { direction: ltr; overflow-x: auto; padding: 4px 0; }
-    .katex { direction: ltr; unicode-bidi: isolate; }
-    .scrollbar-thin::-webkit-scrollbar { width: 5px; }
+    .katex-display {
+      direction: ltr;
+      overflow-x: auto;
+      overflow-y: hidden;
+      max-width: 100%;
+      padding: 6px 2px;
+      margin: 6px 0;
+    }
+    .katex {
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-size: 1.02em;
+    }
+    .scrollbar-thin::-webkit-scrollbar { width: 5px; height: 5px; }
     .scrollbar-thin::-webkit-scrollbar-thumb { background: rgba(148,163,184,.28); border-radius: 9999px; }
+    @media print {
+      body { background: #ffffff !important; color: #0f172a !important; height: auto !important; overflow: visible !important; }
+      aside, header, #composerBar, #eadToast, .no-print { display: none !important; }
+      main { overflow: visible !important; height: auto !important; }
+      #msgList { overflow: visible !important; height: auto !important; padding: 0 !important; }
+      .msg-ai { background: #f8fafc !important; border-color: #cbd5e1 !important; color: #0f172a !important; break-inside: avoid; }
+    }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-900 dark:bg-[#0b0f17] dark:text-slate-100 h-screen overflow-hidden flex">
