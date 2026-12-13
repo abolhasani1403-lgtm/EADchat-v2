@@ -24,35 +24,42 @@ export const PLAN_ORDER = ['base', 'plus', 'pro', 'ultra'];
 
 export const DEFAULT_PRICE_PER_1M = { input: 1.0, output: 1.0 };
 
+// لیست مدل‌های استعلام‌شده از GapGPT (مدل متن به صوت جمنای جایگزین GPT TTS شده است)
 export const MODEL_PRICING_PER_1M = {
   'gpt-6-luna': { input: 0.10, output: 0.50 },
   'claude-haiku-5-5': { input: 0.10, output: 0.50 },
   'gpt-5.4-nano': { input: 0.20, output: 1.25 },
-  'gpt-5.6-luna': { input: 0.15, output: 0.75 },
+  'gemini-3.8-flash': { input: 0.30, output: 1.50 },
+  'deepseek-v4.1-flash': { input: 0.15, output: 0.75 },
   'gemini-4-hydrogen': { input: 1.50, output: 7.50 },
   'gpt-6.2-sol': { input: 1.25, output: 5.00 },
-  'gpt-6.1-terra': { input: 1.75, output: 7.00 },
-  'gpt-4o-mini-tts': { input: 0.60, output: 12.00 },
+  'claude-sonnet-5-5': { input: 3.00, output: 15.00 },
+  'gemini-2.5-flash-preview-tts': { input: 0.50, output: 10.00 },
   'claude-opus-5-5': { input: 4.00, output: 20.00 },
   'gpt-6-astra': { input: 5.00, output: 20.00 },
+  'gemini-4-neon': { input: 3.50, output: 14.00 },
   'dall-e-3': { input: 0.00, output: 0.00 },
 };
 
 export const MODEL_TAGS = {
-  'gpt-4o-mini-tts': '🎙 تبدیل متن به صوت',
+  'gemini-2.5-flash-preview-tts': '🎙 تبدیل متن به صوت جمنای',
   'dall-e-3': '🎨 تولید تصویر',
 };
+
+export function isGeminiTtsModel(modelName) {
+  return String(modelName || '').toLowerCase().includes('tts');
+}
 
 export function lookupRate(modelName) {
   const key = String(modelName || '').toLowerCase().trim();
   if (MODEL_PRICING_PER_1M[key]) return MODEL_PRICING_PER_1M[key];
-  if (key.includes('luna') || key.includes('haiku') || key.includes('small') || key.includes('nano')) {
-    return { input: 0.15, output: 0.80 };
+  if (key.includes('luna') || key.includes('haiku') || key.includes('small') || key.includes('nano') || key.includes('flash')) {
+    return { input: 0.20, output: 1.00 };
   }
-  if (key.includes('hydrogen') || key.includes('sol') || key.includes('terra') || key.includes('gpt-5') || key.includes('gpt-4.5')) {
+  if (key.includes('hydrogen') || key.includes('sol') || key.includes('terra') || key.includes('sonnet')) {
     return { input: 1.50, output: 7.50 };
   }
-  if (key.includes('opus') || key.includes('astra') || key.includes('claude-4')) {
+  if (key.includes('opus') || key.includes('astra') || key.includes('neon')) {
     return { input: 4.00, output: 20.00 };
   }
   return DEFAULT_PRICE_PER_1M;
@@ -86,20 +93,20 @@ export const PLANS = {
     shortName: 'Plus',
     minUsd: 1.00,
     creditUsd: 1.00,
-    models: ['gpt-5.4-nano', 'gpt-5.6-luna', 'claude-haiku-5-5'],
+    models: ['gpt-5.4-nano', 'gemini-3.8-flash', 'deepseek-v4.1-flash', 'claude-haiku-5-5'],
   },
   pro: {
     name: 'پرو',
     shortName: 'Pro',
     minUsd: 2.00,
     creditUsd: 2.00,
-    models: ['gemini-4-hydrogen', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-4o-mini-tts'],
+    models: ['gemini-4-hydrogen', 'gpt-6.2-sol', 'claude-sonnet-5-5', 'gemini-2.5-flash-preview-tts'],
   },
   ultra: {
     name: 'اولترا',
     shortName: 'Ultra',
     minUsd: 4.00,
     creditUsd: 4.00,
-    models: ['claude-opus-5-5', 'gpt-6-astra', 'dall-e-3'],
+    models: ['claude-opus-5-5', 'gpt-6-astra', 'gemini-4-neon', 'dall-e-3'],
   },
 };
