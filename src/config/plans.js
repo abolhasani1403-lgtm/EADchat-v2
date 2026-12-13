@@ -31,7 +31,6 @@ export const MODEL_PRICING_PER_1M = {
   'claude-opus-5-5': { input: 4.00, output: 20.00 },
 };
 
-// دسته‌بندی قیمتی مدل‌ها بر اساس نام مدل
 export function lookupRate(modelName) {
   const key = String(modelName || '').toLowerCase().trim();
   if (MODEL_PRICING_PER_1M[key]) return MODEL_PRICING_PER_1M[key];
@@ -47,7 +46,7 @@ export function lookupRate(modelName) {
   return DEFAULT_PRICE_PER_1M;
 }
 
-// محاسبه دقیق هزینه مطابق AdminConfig.estimateCostUsd و Plans.recordUsage
+// محاسبه دقیق هزینه با اعمال ضریب ۳.۵ برابری و ضرایب سطوح (0.80 / 0.85 / 0.90 / 0.95)
 export function estimateBilledCostUsd(modelName, promptTokens, completionTokens, kind = 'text', tier = 'base') {
   let base = 0;
   if (kind === 'image') {
@@ -63,30 +62,34 @@ export function estimateBilledCostUsd(modelName, promptTokens, completionTokens,
   return baseCost / factor;
 }
 
-// اعتبار کل هر طرح بر مبنای دلار
+// حداقل هزینه دلاری هر طرح: پایه رایگان (۰.۲۰ دلار اعتبار اولیه)، پلاس حداقل ۱ دلار، پرو حداقل ۲ دلار، اولترا حداقل ۴ دلار
 export const PLANS = {
   base: {
     name: 'پایه (Base)',
     shortName: 'Base',
+    minUsd: 0,
     creditUsd: 0.20,
     models: ['gpt-6-luna', 'claude-haiku-5-5'],
   },
   plus: {
     name: 'پلاس',
     shortName: 'Plus',
-    creditUsd: 0.40,
+    minUsd: 1.00,
+    creditUsd: 1.00,
     models: ['gpt-5.4-nano'],
   },
   pro: {
     name: 'پرو',
     shortName: 'Pro',
-    creditUsd: 0.80,
+    minUsd: 2.00,
+    creditUsd: 2.00,
     models: ['gemini-4-hydrogen'],
   },
   ultra: {
     name: 'اولترا',
     shortName: 'Ultra',
-    creditUsd: 1.60,
+    minUsd: 4.00,
+    creditUsd: 4.00,
     models: ['claude-opus-5-5'],
   },
 };
