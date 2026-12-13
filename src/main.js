@@ -498,6 +498,82 @@ function blobToBase64(blob) {
   });
 }
 
+function renderTextToPdfBlobFallback(title, rawText) {
+  const jsPDFCtor = window.jspdf?.jsPDF || window.jsPDF;
+  if (typeof jsPDFCtor !== 'function') return null;
+
+  const canvas = document.createElement('canvas');
+  const W = 1240;
+  const H = 1754;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#4f46e5';
+  ctx.font = 'bold 34px Vazirmatn, sans-serif';
+  ctx.fillText(title, W - 70, 85);
+
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(70, 110);
+  ctx.lineTo(W - 70, 110);
+  ctx.stroke();
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '26px Vazirmatn, sans-serif';
+  const maxW = W - 140;
+  const lineH = 42;
+  let y = 165;
+
+  const doc = new jsPDFCtor({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+  let firstPage = true;
+
+  const flushPage = () => {
+    const imgData = canvas.toDataURL('image/jpeg', 0.94);
+    if (!firstPage) doc.addPage();
+    doc.addImage(imgData, 'JPEG', 0, 0, 210, 297);
+    firstPage = false;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#0f172a';
+    ctx.font = '26px Vazirmatn, sans-serif';
+    y = 85;
+  };
+
+  const paragraphs = String(rawText || '').split(/\n/);
+  for (const para of paragraphs) {
+    const words = para.split(/\s+/);
+    let line = '';
+    for (const w of words) {
+      const test = line ? `${line} ${w}` : w;
+      if (ctx.measureText(test).width > maxW && line) {
+        ctx.fillText(line, W - 70, y);
+        y += lineH;
+        if (y > H - 80) flushPage();
+        line = w;
+      } else {
+        line = test;
+      }
+    }
+    if (line) {
+      ctx.fillText(line, W - 70, y);
+      y += lineH;
+      if (y > H - 80) flushPage();
+    }
+    y += 10;
+    if (y > H - 80) flushPage();
+  }
+  const imgData = canvas.toDataURL('image/jpeg', 0.94);
+  if (!firstPage) doc.addPage();
+  doc.addImage(imgData, 'JPEG', 0, 0, 210, 297);
+  return doc.output('blob');
+}
+
 async function exportLastResponseAsPdf(chat) {
   if (!chat || !Array.isArray(chat.messages) || chat.messages.length === 0) {
     showToast('پاسخی برای تبدیل به PDF وجود ندارد.');
@@ -515,63 +591,71 @@ async function exportLastResponseAsPdf(chat) {
     return;
   }
 
+  const lastAiMsg = chat.messages[lastAiIdx];
   const aiEl = document.querySelector(`.msg-ai[data-msg-idx="${lastAiIdx}"]`);
-  if (!aiEl) {
-    showToast('متن پاسخ برای خروجی یافت نشد.');
-    return;
-  }
-
-  const clone = aiEl.cloneNode(true);
-  const origCanvases = aiEl.querySelectorAll('canvas');
-  const cloneCanvases = clone.querySelectorAll('canvas');
-  origCanvases.forEach((cv, idx) => {
-    try {
-      const img = document.createElement('img');
-      img.src = cv.toDataURL('image/png');
-      img.style.width = '100%';
-      img.style.height = 'auto';
-      if (cloneCanvases[idx] && cloneCanvases[idx].parentNode) {
-        cloneCanvases[idx].parentNode.replaceChild(img, cloneCanvases[idx]);
-      }
-    } catch (e) {}
-  });
-
-  const wrapper = document.createElement('div');
-  wrapper.setAttribute('dir', 'rtl');
-  wrapper.style.cssText = 'position:fixed;top:0;left:0;z-index:-1;width:700px;max-width:95vw;background:#ffffff;color:#0f172a;padding:20px;font-family:Vazirmatn,sans-serif;font-size:13px;line-height:1.8;pointer-events:none;';
-  const titleEl = document.createElement('div');
-  titleEl.style.cssText = 'font-weight:700;font-size:15px;color:#4f46e5;margin-bottom:12px;border-bottom:1px solid #e2e8f0;padding-bottom:8px;';
-  titleEl.textContent = `EADchat • ${chat.title || 'پاسخ'}`;
-  wrapper.appendChild(titleEl);
-  clone.style.cssText = 'background:#ffffff;color:#0f172a;border:none;padding:0;';
-  wrapper.appendChild(clone);
-  document.body.appendChild(wrapper);
-
   const defaultName = `EADchat-${new Date().toISOString().slice(0, 10)}.pdf`;
+
+  let blob = null;
+  let wrapper = null;
   try {
-    if (typeof window.html2pdf !== 'function') {
-      wrapper.remove();
-      window.print();
+    setStatus('📄 در حال ساخت فایل PDF...');
+    if (aiEl && typeof window.html2pdf === 'function') {
+      try {
+        const clone = aiEl.cloneNode(true);
+        const origCanvases = aiEl.querySelectorAll('canvas');
+        const cloneCanvases = clone.querySelectorAll('canvas');
+        origCanvases.forEach((cv, idx) => {
+          try {
+            const img = document.createElement('img');
+            img.src = cv.toDataURL('image/png');
+            img.style.cssText = 'width:100%;height:auto;display:block;';
+            if (cloneCanvases[idx] && cloneCanvases[idx].parentNode) {
+              cloneCanvases[idx].parentNode.replaceChild(img, cloneCanvases[idx]);
+            }
+          } catch (e) {}
+        });
+
+        wrapper = document.createElement('div');
+        wrapper.setAttribute('dir', 'rtl');
+        wrapper.style.cssText = 'position:fixed;top:0;left:0;z-index:99998;width:700px;max-width:96vw;background:#ffffff;color:#0f172a;padding:20px;font-family:Vazirmatn,sans-serif;font-size:13px;line-height:1.8;box-shadow:0 0 0 9999px rgba(255,255,255,0.96);';
+        const titleEl = document.createElement('div');
+        titleEl.style.cssText = 'font-weight:700;font-size:15px;color:#4f46e5;margin-bottom:12px;border-bottom:1px solid #e2e8f0;padding-bottom:8px;';
+        titleEl.textContent = `EADchat • ${chat.title || 'پاسخ'}`;
+        wrapper.appendChild(titleEl);
+        clone.removeAttribute('class');
+        clone.style.cssText = 'background:#ffffff;color:#0f172a;border:none;padding:0;';
+        wrapper.appendChild(clone);
+        document.body.appendChild(wrapper);
+
+        await new Promise(r => setTimeout(r, 120));
+        blob = await window.html2pdf()
+          .set({
+            margin: 10,
+            filename: defaultName,
+            image: { type: 'jpeg', quality: 0.95 },
+            html2canvas: { scale: 2, useCORS: true, allowTaint: true, backgroundColor: '#ffffff', scrollX: 0, scrollY: 0 },
+            jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+          })
+          .from(wrapper)
+          .outputPdf('blob');
+      } catch (htmlErr) {
+        blob = null;
+      } finally {
+        if (wrapper) { wrapper.remove(); wrapper = null; }
+      }
+    }
+
+    if (!blob) {
+      blob = renderTextToPdfBlobFallback(`EADchat • ${chat.title || 'پاسخ'}`, lastAiMsg.content || '');
+    }
+    setStatus('', 0);
+
+    if (!blob) {
+      showToast('کتابخانه PDF در دسترس نیست؛ اتصال اینترنت را بررسی کنید.');
       return;
     }
 
-    setStatus('📄 در حال ساخت فایل PDF...');
-    await new Promise(r => setTimeout(r, 80));
-
-    const blob = await window.html2pdf()
-      .set({
-        margin: 10,
-        filename: defaultName,
-        image: { type: 'jpeg', quality: 0.96 },
-        html2canvas: { scale: 2, useCORS: true, allowTaint: true, backgroundColor: '#ffffff', scrollX: 0, scrollY: 0 },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-      })
-      .from(wrapper)
-      .outputPdf('blob');
-    setStatus('', 0);
-    wrapper.remove();
-
-    // ۱. مرورگرهای دارای پنجره انتخاب پوشه و نام فایل (Chrome Desktop / برخی دستگاه‌ها)
+    // ۱. انتخابگر پوشه و نام فایل در مرورگرهای مدرن
     if (typeof window.showSaveFilePicker === 'function') {
       try {
         const handle = await window.showSaveFilePicker({
@@ -588,7 +672,7 @@ async function exportLastResponseAsPdf(chat) {
       }
     }
 
-    // ۲. برنامه اندروید (Capacitor): باز کردن منوی سیستم دستگاه برای انتخاب محل ذخیره و نام فایل
+    // ۲. برنامه اندروید (Capacitor): باز کردن منوی فایل‌ها و اشتراک‌گذاری دستگاه
     const capPlugins = window.Capacitor?.Plugins || {};
     if (capPlugins.Filesystem && capPlugins.Share) {
       const base64Data = await blobToBase64(blob);
@@ -607,7 +691,7 @@ async function exportLastResponseAsPdf(chat) {
       return;
     }
 
-    // ۳. اشتراک‌گذاری فایل در مرورگر موبایل (انتخاب ذخیره در فایل‌ها / پوشه دستگاه)
+    // ۳. اشتراک‌گذاری فایل در مرورگر موبایل
     const pdfFile = new File([blob], defaultName, { type: 'application/pdf' });
     if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
       try {
@@ -619,7 +703,7 @@ async function exportLastResponseAsPdf(chat) {
       }
     }
 
-    // ۴. دانلود مستقیم PDF در مرورگر
+    // ۴. دانلود مستقیم فایل PDF
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -631,7 +715,7 @@ async function exportLastResponseAsPdf(chat) {
     showToast('فایل PDF دانلود شد.');
   } catch (e) {
     setStatus('', 0);
-    wrapper.remove();
+    if (wrapper) wrapper.remove();
     showToast('خطا در ساخت PDF: ' + (e?.message || 'نامشخص'));
   }
 }
@@ -883,7 +967,7 @@ function render() {
                 <div data-msg-idx="${idx}" class="msg-ai rounded-2xl bg-white dark:bg-[#131b2b] border border-slate-200 dark:border-slate-800 px-4 py-3 text-sm leading-relaxed">${formatContentHtml(m.content, m.images, m.audio, pendingCharts)}</div>
                 <button class="copy-msg-btn no-print text-[10px] text-slate-400 hover:text-indigo-500 self-start px-1" data-idx="${idx}">📋 کپی پاسخ</button>
               </div>`;
-          }).join('')}
+          }).join('') + '<div class="h-[68vh] shrink-0"></div>'}
       </div>
 
       <div id="composerBar" class="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
@@ -1038,12 +1122,16 @@ function render() {
           <div><label class="block text-[10px] text-slate-400 mb-1">از تاریخ:</label><input id="logStartInp" type="date" value="${logStartDate}" class="w-full ltr bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs" /></div>
           <div><label class="block text-[10px] text-slate-400 mb-1">تا تاریخ:</label><input id="logEndInp" type="date" value="${logEndDate}" class="w-full ltr bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs" /></div>
         </div>
+        <div class="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-900 flex items-center justify-between text-xs">
+          <span class="text-slate-500 dark:text-slate-400">جمع هزینه در بازه انتخابی:</span>
+          <span class="font-mono font-bold text-emerald-600 dark:text-emerald-400 ltr">$${filteredLogs.reduce((acc, l) => acc + Number(l.costUsd || 0), 0).toFixed(4)}</span>
+        </div>
         <div class="max-h-64 overflow-y-auto space-y-1.5 scrollbar-thin text-[11px]">
           ${filteredLogs.length === 0 ? '<p class="text-slate-400 text-center py-4">در این بازه زمانی درخواستی ثبت نشده است.</p>' :
             filteredLogs.map(l => `
               <div class="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-900 flex items-center justify-between gap-2">
                 <div class="truncate"><span class="font-mono text-indigo-500 dark:text-indigo-400">${l.model}</span><div class="text-[10px] text-slate-400">${l.date} • ${l.time}</div></div>
-                <div class="font-mono text-[10px] ltr shrink-0">In: ${l.in} | Out: ${l.out}</div>
+                <div class="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400 ltr shrink-0">$${Number(l.costUsd || 0).toFixed(4)}</div>
               </div>`).join('')}
         </div>
       </div>
@@ -1536,35 +1624,80 @@ function render() {
       if (isGeminiTtsModel(state.selectedModel)) {
         setStatus('🎙 در حال تبدیل متن به صوت با جمنای...');
         let audioDataUrl = '';
-        let r = await fetchWithTimeoutAndRetry('https://api.gapgpt.app/v1/audio/speech', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
-          body: JSON.stringify({ model: state.selectedModel, input: text || 'سلام', voice: 'Kore' }),
-        }, sig);
+        const ttsCandidates = [state.selectedModel, 'gemini-2.5-flash-tts', 'gemini-2.5-flash-preview-tts'].filter((v, i, a) => a.indexOf(v) === i);
 
-        if (r.ok) {
-          const blob = await r.blob();
-          if (sig.aborted) throw new DOMException('Aborted', 'AbortError');
-          audioDataUrl = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
-        } else if (!sig.aborted) {
-          // مسیر جایگزین بومی Gemini TTS در GapGPT
-          const nativeRes = await fetchWithTimeoutAndRetry(`https://api.gapgpt.app/v1beta/models/${state.selectedModel}:generateContent`, {
+        // مسیر ۱: استاندارد OpenAI /v1/audio/speech
+        for (const tm of ttsCandidates) {
+          if (audioDataUrl || sig.aborted) break;
+          try {
+            const r = await fetchWithTimeoutAndRetry('https://api.gapgpt.app/v1/audio/speech', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+              body: JSON.stringify({ model: tm, input: text || 'سلام', voice: 'Kore' }),
+            }, sig);
+            if (r.ok) {
+              const blob = await r.blob();
+              if (sig.aborted) throw new DOMException('Aborted', 'AbortError');
+              audioDataUrl = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+            }
+          } catch (e) {
+            if (sig.aborted || e?.name === 'AbortError') throw e;
+          }
+        }
+
+        // مسیر ۲: مسیر بومی Gemini v1beta با هدر x-goog-api-key و Authorization
+        for (const tm of ttsCandidates) {
+          if (audioDataUrl || sig.aborted) break;
+          try {
+            const nativeRes = await fetchWithTimeoutAndRetry(`https://api.gapgpt.app/v1beta/models/${tm}:generateContent`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${apiKey}`,
+                'x-goog-api-key': apiKey,
+              },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: text || 'سلام' }] }],
+                generationConfig: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
+                },
+              }),
+            }, sig);
+            if (nativeRes.ok) {
+              const nativeJson = await nativeRes.json();
+              const inlineData = nativeJson?.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData;
+              if (inlineData?.data) {
+                audioDataUrl = `data:${inlineData.mimeType || 'audio/wav'};base64,${inlineData.data}`;
+              }
+            }
+          } catch (e) {
+            if (sig.aborted || e?.name === 'AbortError') throw e;
+          }
+        }
+
+        // مسیر ۳: مسیر chat/completions با خروجی صوتی
+        if (!audioDataUrl && !sig.aborted) {
+          const chatAudioRes = await fetchWithTimeoutAndRetry('https://api.gapgpt.app/v1/chat/completions', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
             body: JSON.stringify({
-              contents: [{ parts: [{ text: text || 'سلام' }] }],
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
-              },
+              model: state.selectedModel,
+              modalities: ['text', 'audio'],
+              audio: { voice: 'Kore', format: 'wav' },
+              messages: [{ role: 'user', content: text || 'سلام' }],
             }),
           }, sig);
-          if (!nativeRes.ok) throw new Error(`HTTP ${nativeRes.status}`);
-          const nativeJson = await nativeRes.json();
-          const inlineData = nativeJson?.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData;
-          if (!inlineData?.data) throw new Error('داده صوتی دریافت نشد');
-          audioDataUrl = `data:${inlineData.mimeType || 'audio/wav'};base64,${inlineData.data}`;
+          if (chatAudioRes.ok) {
+            const cj = await chatAudioRes.json();
+            const aObj = cj?.choices?.[0]?.message?.audio;
+            if (aObj?.data) audioDataUrl = `data:audio/wav;base64,${aObj.data}`;
+            else if (aObj?.url) audioDataUrl = aObj.url;
+          } else {
+            throw new Error(`مدل صوتی جمنای در این مسیر پاسخ نداد (HTTP ${chatAudioRes.status})`);
+          }
         }
+        if (!audioDataUrl) throw new Error('فایل صوتی از سرور دریافت نشد.');
 
         if (sig.aborted) throw new DOMException('Aborted', 'AbortError');
         const costUsd = estimateBilledCostUsd(state.selectedModel, 0, 0, 'audio', state.activePlan);
