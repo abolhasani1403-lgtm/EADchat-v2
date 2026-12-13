@@ -158,11 +158,48 @@ async function answerCallbackQuery(callbackQueryId, text = '') {
 }
 
 let activationPollingTimer = null;
+
+function parseReportArgs(tokens) {
+  let limit = 5;
+  let startDate = '';
+  let endDate = '';
+  let sinceMs = 0;
+  let filterDesc = '۵ درخواست اخیر';
+
+  for (const rawTok of tokens) {
+    const tok = rawTok.trim();
+    if (!tok) continue;
+    if (/^\d+$/.test(tok)) {
+      limit = Math.min(50, Math.max(1, parseInt(tok, 10)));
+      filterDesc = `${limit} درخواست اخیر`;
+    } else if (/^(\d+)([hHdD])$/.test(tok)) {
+      const m = tok.match(/^(\d+)([hHdD])$/);
+      const num = parseInt(m[1], 10);
+      const unit = m[2].toLowerCase();
+      sinceMs = Date.now() - (unit === 'h' ? num * 3600000 : num * 86400000);
+      limit = 50;
+      filterDesc = unit === 'h' ? `${num} ساعت اخیر` : `${num} روز اخیر`;
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) {
+      if (!startDate) {
+        startDate = tok;
+        endDate = tok;
+        limit = 50;
+        filterDesc = `تاریخ ${tok}`;
+      } else {
+        endDate = tok;
+        if (endDate < startDate) { const tmp = startDate; startDate = endDate; endDate = tmp; }
+        filterDesc = `از ${startDate} تا ${endDate}`;
+      }
+    }
+  }
+  return { limit, startDate, endDate, sinceMs, filterDesc };
+}
+
 async function pollTelegramUpdates() {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID || !deviceId) return;
   try {
-    const offsetParam = state.lastUpdateId ? `offset=${state.lastUpdateId + 1}` : 'offset=-15';
-    const r = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?${offsetParam}&limit=20`);
+    const offsetParam = state.lastUpdateId ? `offset=${state.lastUpdateId + 1}` : 'offset=-20';
+    const r = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?${offsetParam}&limit=25`);
     if (!r.ok) return;
     const data = await r.json();
     if (!data.ok || !Array.isArray(data.result)) return;
@@ -184,7 +221,7 @@ async function pollTelegramUpdates() {
           const [, targetDev, planKey, amtStr] = cbData.split(':');
           if (targetDev === deviceId && PLANS[planKey]) {
             state.handledUpdateIds.push(uid);
-            if (state.handledUpdateIds.length > 60) state.handledUpdateIds.shift();
+            if (state.handledUpdateIds.length > 80) state.handledUpdateIds.shift();
 
             const minAmt = PLANS[planKey].minUsd || PLANS[planKey].creditUsd || 1;
             const parsedAmt = parseFloat(amtStr);
@@ -218,17 +255,105 @@ async function pollTelegramUpdates() {
 
       const msg = upd.message;
       if (!msg || String(msg.chat?.id) !== String(TELEGRAM_CHAT_ID)) continue;
-      const txt = (msg.text || '').trim().toUpperCase();
-      if (txt === `/REPORT ${deviceId}` || txt === '/REPORT ALL') {
+      const rawText = String(msg.text || '').trim();
+      if (!rawText.startsWith('/')) continue;
+
+      const parts = rawText.split(/\s+/);
+      const cmd = parts[0].split('@')[0].toLowerCase();
+      const args = parts.slice(1);
+
+      if (cmd === '/help' || cmd === '/start') {
         state.handledUpdateIds.push(uid);
-        if (state.handledUpdateIds.length > 60) state.handledUpdateIds.shift();
+        if (state.handledUpdateIds.length > 80) state.handledUpdateIds.shift();
+        stateChanged = true;
+        await sendTelegramMessage(
+          `🤖 راهنمای دستورات ربات EADchat\n` +
+          `📱 دستگاه فعال: ${deviceId}\n\n` +
+          `• /help — نمایش تمام دستورات\n` +
+          `• /devices — وضعیت دستگاه‌های آنلاین\n` +
+          `• /report all — گزارش همه دستگاه‌ها (۵ درخواست اخیر)\n` +
+          `• /report ${deviceId} — گزارش یک مصرف‌کننده\n` +
+          `• /report ${deviceId} 15 — گزارش ۱۵ درخواست اخیر\n` +
+          `• /report ${deviceId} 24h — گزارش ۲۴ ساعت اخیر (یا 7d برای ۷ روز)\n` +
+          `• /report ${deviceId} 2026-12-13 — گزارش یک روز مشخص\n` +
+          `• /report ${deviceId} 2026-12-01 2026-12-13 — گزارش بازه زمانی\n` +
+          `• /report all 10 یا /report all 24h — گزارش همه با فیلتر تعداد/زمان`
+        );
+      } else if (cmd === '/devices') {
+        state.handledUpdateIds.push(uid);
+        if (state.handledUpdateIds.length > 80) state.handledUpdateIds.shift();
         stateChanged = true;
         const plan = PLANS[state.activePlan] || PLANS.base;
         const pct = getUsageStats();
-        const recent = state.tokenLogs.slice(0, 5).map(l => `- ${l.model}: In ${l.in} / Out ${l.out}`).join('\n') || 'ندارد';
         await sendTelegramMessage(
-          `📊 گزارش مصرف\nID: ${deviceId}\nطرح: ${plan.name}\nباقی‌مانده: ${pct.totalRemainingPct.toFixed(1)}% ($${pct.remUsd.toFixed(3)})\nتوکن کل: In ${state.totalInputTokens} | Out ${state.totalOutputTokens}\n\nآخرین درخواست‌ها:\n${recent}`
+          `📱 دستگاه آنلاین\nID: ${deviceId}\nطرح: ${plan.name}\nاعتبار باقی‌مانده: ${pct.totalRemainingPct.toFixed(1)}% ($${pct.remUsd.toFixed(2)})\nتعداد درخواست ثبت‌شده: ${state.tokenLogs.length}`
         );
+      } else if (cmd === '/report') {
+        const target = (args[0] || 'ALL').toUpperCase();
+        const isAll = target === 'ALL';
+        const isMe = target === deviceId.toUpperCase();
+        if (!isAll && !isMe) {
+          // اگر اولین آرگومان فیلتر بود (مثلاً /report 10 یا /report 24h) برای همه اعمال شود
+          if (/^(\d+|\d+[hHdD]|\d{4}-\d{2}-\d{2})$/.test(args[0] || '')) {
+            args.unshift('ALL');
+          } else {
+            continue;
+          }
+        }
+
+        state.handledUpdateIds.push(uid);
+        if (state.handledUpdateIds.length > 80) state.handledUpdateIds.shift();
+        stateChanged = true;
+
+        const filterArgs = (args[0] && (args[0].toUpperCase() === 'ALL' || args[0].toUpperCase() === deviceId.toUpperCase()))
+          ? args.slice(1)
+          : args;
+        const { limit, startDate, endDate, sinceMs, filterDesc } = parseReportArgs(filterArgs);
+
+        let logs = [...state.tokenLogs];
+        if (sinceMs > 0) {
+          logs = logs.filter(l => {
+            const ts = l.ts || (l.date ? new Date(l.date + 'T00:00:00').getTime() : 0);
+            return ts >= sinceMs;
+          });
+        }
+        if (startDate) {
+          logs = logs.filter(l => {
+            const d = l.date || todayStr(0);
+            return d >= startDate && (!endDate || d <= endDate);
+          });
+        }
+        logs = logs.slice(0, limit);
+
+        const sumIn = logs.reduce((s, l) => s + (l.in || 0), 0);
+        const sumOut = logs.reduce((s, l) => s + (l.out || 0), 0);
+        const sumUsd = logs.reduce((s, l) => s + Number(l.costUsd || 0), 0);
+
+        const plan = PLANS[state.activePlan] || PLANS.base;
+        const pct = getUsageStats();
+        const lines = logs.map((l, i) =>
+          `${i + 1}. ${l.date || ''} ${l.time || ''} | ${l.model} | In:${l.in || 0} Out:${l.out || 0} | $${Number(l.costUsd || 0).toFixed(4)}`
+        );
+        const bodyText = lines.length > 0 ? lines.join('\n') : 'درخواستی در این فیلتر یافت نشد.';
+
+        const header =
+          `📊 گزارش مصرف (${filterDesc})\n` +
+          `ID: ${deviceId}\n` +
+          `طرح: ${plan.name}\n` +
+          `باقی‌مانده: ${pct.totalRemainingPct.toFixed(1)}% ($${pct.remUsd.toFixed(3)})\n` +
+          `کل توکن‌های دستگاه: In ${state.totalInputTokens} | Out ${state.totalOutputTokens}\n` +
+          `جمع این فیلتر (${logs.length} مورد): In ${sumIn} | Out ${sumOut} | $${sumUsd.toFixed(4)}\n\n` +
+          `جزئیات درخواست‌ها:\n`;
+
+        const fullMsg = header + bodyText;
+        if (fullMsg.length <= 3800) {
+          await sendTelegramMessage(fullMsg);
+        } else {
+          await sendTelegramMessage(header + lines.slice(0, 25).join('\n'));
+          if (lines.length > 25) {
+            await sendTelegramMessage(`ادامه گزارش (${deviceId}):\n` + lines.slice(25, 50).join('\n'));
+          }
+        }
       }
     }
     if (stateChanged) {
@@ -240,7 +365,7 @@ async function pollTelegramUpdates() {
 
 function startActivationPoller() {
   clearInterval(activationPollingTimer);
-  const intervalMs = state.pendingActivation ? 5000 : 35000;
+  const intervalMs = state.pendingActivation ? 4000 : 7000;
   activationPollingTimer = setInterval(pollTelegramUpdates, intervalMs);
 }
 
@@ -1939,7 +2064,7 @@ function render() {
         const costUsd = estimateBilledCostUsd(state.selectedModel, 0, 0, 'audio', state.activePlan);
         state.totalSpentUsd = (state.totalSpentUsd || 0) + costUsd;
         state.creditRemainingUsd = Math.max(0, (state.creditRemainingUsd ?? 0) - costUsd);
-        state.tokenLogs.unshift({ model: state.selectedModel, in: text.length, out: 0, costUsd, date: todayStr(0), time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }) });
+        state.tokenLogs.unshift({ model: state.selectedModel, in: text.length, out: 0, costUsd, ts: Date.now(), date: todayStr(0), time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }) });
         chat.messages.push({ role: 'assistant', content: 'فایل صوتی جمنای آماده شد:', audio: audioDataUrl, model: state.selectedModel });
         setStatus('صوت آماده شد', 2000);
       }
@@ -1961,7 +2086,7 @@ function render() {
         const costUsd = estimateBilledCostUsd(state.selectedModel, 0, 0, 'image', state.activePlan);
         state.totalSpentUsd = (state.totalSpentUsd || 0) + costUsd;
         state.creditRemainingUsd = Math.max(0, (state.creditRemainingUsd ?? 0) - costUsd);
-        state.tokenLogs.unshift({ model: state.selectedModel, in: text.length, out: 0, costUsd, date: todayStr(0), time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }) });
+        state.tokenLogs.unshift({ model: state.selectedModel, in: text.length, out: 0, costUsd, ts: Date.now(), date: todayStr(0), time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }) });
         chat.messages.push({ role: 'assistant', content: imgUrl ? 'تصویر تولید شد:' : 'تصویری دریافت نشد.', images: imgUrl ? [imgUrl] : [], model: state.selectedModel });
         setStatus('تصویر آماده شد', 2000);
       }
@@ -2038,6 +2163,7 @@ function render() {
           in: inTok,
           out: outTok,
           costUsd,
+          ts: Date.now(),
           date: todayStr(0),
           time: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
         });
